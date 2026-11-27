@@ -14918,7 +14918,7 @@ static BOOL order_send(int g, int x, int y, int verb)
 	for (int i = 1; i < 0x51; i++) {
 		BYTE *f = FIG(i);
 		keep[i] = f[0x09];
-		if (f[0x2c] && FIG_S(i, 0x178) == g && f[0x31] != 2) f[0x09] = (BYTE)player;
+		if (f[0x2c] && FIG_S(i, 0x178) == g) f[0x09] = (BYTE)player;   // (its dying units too: the whole group, kept)
 		else if (f[0x09] == player) f[0x09] = 0;
 	}
 	int sx = *(int *)0x00553f14, sy = *(int *)0x00553f18, st = *(int *)0x005533b8, sf = *(int *)0x0053e874;
