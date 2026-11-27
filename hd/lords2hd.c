@@ -14304,9 +14304,42 @@ static void jam_scan(void)
 	for (int i = 1; i < 0x51; i++) jam_check(i);
 }
 
+// Path counters fix ([Game] PathCountersFix, single player only). The battle pathfinder (FUN_0047095e) holds back
+// a slow cell (delay map 0x004f2770, built by FUN_00471da6: 100 on flag 0x60 cells, 4-12 around them, 4 beside a
+// siege moat) until it has been popped delay times, counting in the byte array 0x004f6470 (80 x 80 cells). It
+// clears that array with FUN_004b3e51(0x004f6470, 0x1000), and FUN_004b3e51 counts BYTES: rows 51-79 start each
+// search with what earlier searches left, so slow cells down there are crossed at no cost, depending on the
+// searches before (open-lords2 docs/bugs.md B5). The fix clears all 6400 bytes (0x004f7d70, the next global, is
+// written by the same function right after). One immediate: push 0x1000 at 0x004709de.
+static BOOL g_fixPathCounters;
+static BOOL pathcounters_apply(BOOL on)
+{
+	BYTE *at = (BYTE *)0x004709de;
+	DWORD want = on ? 0x1900 : 0x1000, now;
+	if (at[0] != 0x68) return FALSE;
+	memcpy(&now, at + 1, 4);
+	if (now == want) return TRUE;
+	if (now != 0x1000 && now != 0x1900) return FALSE;   // not the code we know
+	DWORD old;
+	if (!VirtualProtect(at + 1, 4, PAGE_EXECUTE_READWRITE, &old)) return FALSE;
+	memcpy(at + 1, &want, 4);   // on the game's thread (the figure loop), between searches
+	VirtualProtect(at + 1, 4, old, &old);
+	FlushInstructionCache(GetCurrentProcess(), at + 1, 4);
+	return TRUE;
+}
+// For the battle log: the slow cells, in all and in rows 51-79 (the only ones the fix can change)
+static void pathcounters_log(void)
+{
+	const BYTE *delay = (const BYTE *)0x004f2770;
+	int all = 0, low = 0;
+	for (int i = 0; i < 6400; i++) if (delay[i]) { all++; if (i >= 4096) low++; }
+	blog("path counters fix %s: slow cells %d, in rows 51-79 %d", fix_on(g_fixPathCounters) ? "on" : "off", all, low);
+}
+
 static void battle_reset(void)
 {
 	g_btick = 0;
+	if (!pathcounters_apply(fix_on(g_fixPathCounters)) && g_fixPathCounters) g_fixPathCounters = FALSE, logf_("path counters fix: not the code we know, off");
 	g_ncross = 0; memset(g_asCross, 0, sizeof g_asCross); memset(g_asPhase, 0, sizeof g_asPhase); memset(g_asSince, 0, sizeof g_asSince); memset(g_asIn, 0, sizeof g_asIn);
 	memset(g_asX, 0xff, sizeof g_asX); memset(g_asY, 0xff, sizeof g_asY); memset(g_asMoved, 0, sizeof g_asMoved);
 	memset(g_fHold, 0, sizeof g_fHold); memset(g_fLogNext, 0, sizeof g_fLogNext); g_bfire = 0;
@@ -14368,6 +14401,7 @@ static void __cdecl h_fig_loop(void)
 	g_bcpuLoop += c1.QuadPart - c0.QuadPart;
 	g_btick++;
 	if (!g_blog) return;
+	if (g_btick == 20) pathcounters_log();   // the delay map is built by then
 	static fig_snap n[81];
 	for (int i = 1; i < 0x51; i++) {
 		fig_take(i, &n[i]);
@@ -14991,6 +15025,8 @@ static void install_game_fixes(void)
 	g_fixEngage = GetPrivateProfileIntA("Game", "EngageFix", 1, g_iniPath) != 0 && !g_chaseHookFailed;
 	logf_("engage fix %s", g_fixEngage ? "on" : "off");
 	g_fixGroupMove = GetPrivateProfileIntA("Game", "GroupMoveFix", 1, g_iniPath) != 0;
+	g_fixPathCounters = GetPrivateProfileIntA("Game", "PathCountersFix", 1, g_iniPath) != 0;
+	logf_("path counters fix %s", g_fixPathCounters ? "on" : "off");
 	g_aiLevelSet = GetPrivateProfileIntA("Game", "BattleAI", 0, g_iniPath);
 	if (g_aiLevelSet < 0 || g_aiLevelSet >= AI_LEVELS) g_aiLevelSet = 0;
 	g_aiParts = GetPrivateProfileIntA("Debug", "AiParts", AI_ALL, g_iniPath);

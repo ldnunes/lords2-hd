@@ -108,6 +108,31 @@ TEST(hooks_all_go_in_4_3)
 	t_unmap_game();
 }
 
+TEST(hooks_path_counters_fix)   // [Game] PathCountersFix: Path_Search clears all 6400 step counters, single player only
+{
+	BOOL on;
+	char *log = t_install(0, &on);
+	if (!log) return;
+	CHECK_EQ(t_count_lines(log, "path counters fix on"), 1);   // on as shipped
+	free(log);
+	// the site in the game's exe: push 1000h; push 4F6470h; call FUN_004b3e51 (which clears that many BYTES)
+	BYTE *at = (BYTE *)0x004709de;
+	CHECK_EQ(at[0], 0x68); CHECK_EQ(*(DWORD *)(at + 1), 0x1000);
+	CHECK_EQ(at[5], 0x68); CHECK_EQ(*(DWORD *)(at + 6), 0x004f6470);
+	CHECK_EQ(at[10], 0xE8); CHECK_EQ(*(DWORD *)(at + 11) + 0x004709ed, 0x004b3e51);
+	CHECK_EQ(0x004f6470 + 80 * 80, 0x004f7d70);   // all 80 x 80 counters, up to the next global the search writes
+	// switched only at a battle's start, and never in a multiplayer game
+	int mp = *(int *)0x00553030;
+	g_fixPathCounters = TRUE;
+	*(int *)0x00553030 = 0; battle_reset(); CHECK_EQ(*(DWORD *)(at + 1), 0x1900);
+	*(int *)0x00553030 = 1; battle_reset(); CHECK_EQ(*(DWORD *)(at + 1), 0x1000);
+	*(int *)0x00553030 = 0; g_fixPathCounters = FALSE; battle_reset(); CHECK_EQ(*(DWORD *)(at + 1), 0x1000);
+	*(DWORD *)(at + 1) = 0x1234; CHECK(!pathcounters_apply(TRUE)); CHECK_EQ(*(DWORD *)(at + 1), 0x1234);   // not the code we know: left alone
+	*(DWORD *)(at + 1) = 0x1000;
+	*(int *)0x00553030 = mp;
+	t_unmap_game();
+}
+
 TEST(hooks_all_go_in_widescreen)
 {
 	BOOL on;
