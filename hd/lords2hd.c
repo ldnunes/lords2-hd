@@ -11274,6 +11274,7 @@ typedef void (__cdecl *fig_loop_t)(void);
 static fig_loop_t o_fig_loop;
 typedef BOOL (__cdecl *path_search_t)(int, int, int, int);
 static path_search_t o_path_search;
+static BOOL g_asChecking;   // [Debug] AStarCheck: the game's own search is running for the comparison (not logged)
 typedef struct { BYTE live, side, type, state, saved, wait, sub, face, frame, pathOn, fails, target;
 	short x, y, dx, dy, group, men, pathLeft; } fig_snap;
 static fig_snap g_snap[81];
@@ -12493,7 +12494,7 @@ static BOOL __cdecl h_path_search(int sx, int sy, int dx, int dy)
 		}
 	}
 	BOOL r = o_path_search(sx, sy, dx, dy);
-	if (g_blog) {
+	if (g_blog && !g_asChecking) {
 		int me = FIG_CUR;
 		g_bsearch++;
 		if (!r) g_bsearchFail++;
@@ -14458,6 +14459,30 @@ static int astar_field(short *field, const BYTE *height, const BYTE *delay, int 
 	return 0;
 }
 
+// [Debug] AStarCheck=1 (with the battle log): after each A* search, the game's own search (edge walk, then its
+// flood) runs on the same inputs, and the two are compared: a route or none, and its cost (the game's field holds
+// 1 + its cost at the goal, by the same rule: 1 a step + the entered cell's delay). A* must never find none where
+// the game finds one, nor cost more. Our field, the search counts and the start/goal are put back, so the battle
+// plays as with A* alone (the game's searches also clear its counters 0x004f6470 and its scratch, unread elsewhere).
+static BOOL g_aStarCheck;
+static short g_asSave[6400];
+static void astar_check(int mode, int sx, int sy, int dx, int dy, int s, int t, int found)
+{
+	short *field = (short *)0x00504030;
+	memcpy(g_asSave, field, sizeof g_asSave);
+	int n37c = *(int *)0x004f037c, n450 = *(int *)0x0050a450;
+	g_asChecking = TRUE;
+	o_route_search(mode, sx, sy, dx, dy);
+	g_asChecking = FALSE;
+	int gv = field[t], game = gv > 0 && gv < 0x3e6 ? gv - 1 : -1;
+	memcpy(field, g_asSave, sizeof g_asSave);
+	*(int *)0x004f037c = n37c; *(int *)0x0050a450 = n450; *(int *)0x004f7d70 = s; *(int *)0x004f0378 = t;
+	int ours = g_asLastCost;   // -1: no route at all; found == 0 with a cost: over the field's limit
+	const char *v = game < 0 && ours < 0 ? "both none" : game < 0 ? (found ? "A* only" : "A* only, over the limit")
+		: ours < 0 ? "GAME ONLY" : ours > game ? "A* DEARER" : ours == game ? "same cost" : "A* cheaper";
+	if (g_battleLog >= 1) blog("astar check fig %d %d,%d -> %d,%d: %s (A* %d, game %d)", FIG_CUR, sx, sy, dx, dy, v, ours, game);
+}
+
 static void __cdecl h_route_search(int mode, int sx, int sy, int dx, int dy)
 {
 	if (!g_aStarOn || mode != 0 || sx < 0 || sx > 79 || sy < 0 || sy > 79 || dx < 0 || dx > 79 || dy < 0 || dy > 79) {
@@ -14474,6 +14499,7 @@ static void __cdecl h_route_search(int mode, int sx, int sy, int dx, int dy)
 	if (field[t] == 0x3e6) field[t] = 0;   // a unit standing on the goal: the goal still counts
 	else if (field[t] > 0x3e6) return;     // can't stand there: no route (as the game)
 	int found = astar_field(field, (const BYTE *)0x004f7d80, (const BYTE *)0x004f2770, s, t);
+	if (g_aStarCheck && g_blog) astar_check(mode, sx, sy, dx, dy, s, t, found);
 	if (g_blog) {
 		int me = FIG_CUR;
 		g_bsearch++;
@@ -15201,6 +15227,8 @@ static void install_game_fixes(void)
 		static const BYTE kRoute[] = { 0x55, 0x8B, 0xEC, 0x83, 0xEC, 0x10 };   // push ebp; mov ebp,esp; sub esp,10h
 		if (!figLoop || !hook_code((BYTE *)0x0047095e, kRoute, sizeof kRoute, h_route_search, &o_route_search)) g_fixAStar = FALSE;
 		logf_("A* routes %s", g_fixAStar ? "on" : "off");
+		g_aStarCheck = g_fixAStar && GetPrivateProfileIntA("Debug", "AStarCheck", 0, g_iniPath) != 0;
+		if (g_aStarCheck) logf_("A* check on: the game's own search runs after each, for comparison");
 	}
 	if (g_fixJitter) {
 		static const BYTE kMover[] = { 0x55, 0x8B, 0xEC, 0x83, 0xEC, 0x0C };   // push ebp; mov ebp,esp; sub esp,0Ch
