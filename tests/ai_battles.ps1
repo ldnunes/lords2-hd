@@ -10,6 +10,10 @@
 # both have, not by their last hash.
 # Maps: field tb (Three Bridges), isth (Isthmus), lakes (Two Lakes), guer (Guerrilla War), sq (Squigglewood),
 # inland (Inland Sea); sieges palisade, acre (Castle Acre), keep (Norman Keep).
+# Campaign battles (a random battlefield) from a saved game in tests\saves: camp (aibattle.sav, Ireland winter 1277:
+# your 706 peasants attack the Bishop's 103 pikemen in Limerick; you attack, the computer defends). The save is
+# loaded from the main menu, the army is clicked onto the enemy and the battle taken; -Odds and -Roles don't apply
+# (the line shows the save's role and "save"). The copy's own *.sav files and lords2.inf are put aside for the run.
 # Per battle:
 #   flips     how often the computer switched between its attack and defence rules
 #   charges   group thinks that started a charge, and that ended one
@@ -64,6 +68,10 @@ $mapDefs = @{
     palisade = @{ pre = @('click:480,306'); paused = @() }                     # sieges: the Siege switch, then the castle
     acre     = @{ pre = @('click:480,306', 'wait:2', 'click:533,209'); paused = @() }
     keep     = @{ pre = @('click:480,306', 'wait:2', 'click:533,257'); paused = @() }
+    # campaign: load the save (the only one in the load list), click your army, then the enemy army, take the field
+    camp     = @{ save = 'aibattle.sav'; role = 'cpudef'; paused = @()
+                  pre = @('click:320,139', 'wait:4', 'click:158,124', 'wait:1', 'click:415,90', 'wait:12',
+                          'click:238,275', 'wait:2', 'click:268,195', 'wait:4', 'click:347,130') }
 }
 $oddDefs = @{
     strong = @('click:291,414', 'wait:1', 'click:291,414', 'wait:1', 'click:291,414', 'wait:1', 'click:291,414', 'wait:1')
@@ -130,19 +138,36 @@ if ($Logs.Count) {
     return
 }
 
+foreach ($m in $Maps) { if (-not $mapDefs.ContainsKey($m)) { throw "ai_battles: unknown map '$m'" } }
+$useSaves = @($Maps | Where-Object { $mapDefs[$_].save }).Count -gt 0
+$saveKeep = "$keep\saves"
+if ($useSaves -and (Test-Path $saveKeep)) { throw "ai_battles: $saveKeep is left from an earlier run; put its files back into $Game first" }
 try {
-    foreach ($m in $Maps) { foreach ($r in $Roles) { foreach ($p in $Players) { foreach ($o in $Odds) {
+    if ($useSaves) {   # the load list then holds only the test save, at the same place every run
+        New-Item -ItemType Directory -Force $saveKeep | Out-Null
+        Get-ChildItem $Game -Filter *.sav | Move-Item -Destination $saveKeep
+        Copy-Item "$Game\lords2.inf" $saveKeep -ErrorAction SilentlyContinue
+    }
+    foreach ($m in $Maps) {
+      $d = $mapDefs[$m]
+      $rs = if ($d.save) { @($d.role) } else { $Roles }
+      $os = if ($d.save) { @('save') } else { $Odds }
+      foreach ($r in $rs) { foreach ($p in $Players) { foreach ($o in $os) {
         Copy-IntoGame $snap "$Game\ddraw.dll"
+        if ($d.save) { Copy-IntoGame "$PSScriptRoot\saves\$($d.save)" "$Game\$($d.save)" }
         Copy-IntoGame "$keep\lords2hd.ini" $iniPath
         $set = @('Debug.Remote=1', 'Debug.RemoteVisible=0', 'Debug.BattleSeed=1', 'Debug.BattleLog=1', 'Debug.Timing=0', 'Multiplayer.MpLogs=0') + $Ini
         foreach ($s in $set) { $k, $v = $s -split '=', 2; $sec, $key = $k -split '\.', 2; [void][L2T.AiIni]::WritePrivateProfileString($sec, $key, $v, $iniPath) }
         Remove-Item "$Game\lords2hd-battle.txt", "$Game\lords2hd.log" -ErrorAction SilentlyContinue
-        $d = $mapDefs[$m]
         # Mop-Up while the battle is still paused, so it starts at the same step every run (you are side 1 in both roles)
         $orders = switch ($p) { 'default' { $d.paused } 'stand' { @() } 'charge' { @('mopup:1') } }
         $after = @()
-        $steps = $boot + @('wait:4', 'click:320,174', 'wait:6', 'click:431,226', 'wait:10') + $d.pre + @('wait:2') + $roleDefs[$r] + $oddDefs[$o] +
-            @('wait:2', 'click:605,446', 'wait:8') + $orders + @('wait:1', 'click:496,460') + $after + @("wait:$Secs")
+        if ($d.save) {   # campaign: main menu, load, the attack; the battle opens paused
+            $steps = $boot + @('wait:3') + $d.pre + @('wait:8') + $orders + @('wait:1', 'click:496,460') + $after + @("wait:$Secs")
+        } else {
+            $steps = $boot + @('wait:4', 'click:320,174', 'wait:6', 'click:431,226', 'wait:10') + $d.pre + @('wait:2') + $roleDefs[$r] + $oddDefs[$o] +
+                @('wait:2', 'click:605,446', 'wait:8') + $orders + @('wait:1', 'click:496,460') + $after + @("wait:$Secs")
+        }
         & "$PSScriptRoot\..\hd\bgdrive.ps1" -Game $Game -Start -Stop @steps | Out-Null
         $name = "$m-$r-$p-$o-$Tag"
         $file = "$out\$name.txt"
@@ -152,9 +177,16 @@ try {
         $crash = Select-String -Path "$out\$name.log" -Pattern 'exception|crash' -Quiet
         $s = Get-AiSummary $file
         Format-AiLine ("{0,-8} {1,-6} {2,-7} {3,-6}" -f $m, $r, $p, $o) $s $crash
-    } } } }
+      } } }
+    }
 }
 finally {
     if (Test-Path "$keep\ddraw.dll") { Copy-IntoGame "$keep\ddraw.dll" "$Game\ddraw.dll" }
     if (Test-Path "$keep\lords2hd.ini") { Copy-IntoGame "$keep\lords2hd.ini" $iniPath }
+    if ($useSaves -and (Test-Path $saveKeep)) {   # the copy's own saves and lords2.inf back
+        Get-ChildItem $Game -Filter *.sav | Remove-Item -Force
+        Get-ChildItem $saveKeep -Filter *.sav | Move-Item -Destination $Game -Force
+        if (Test-Path "$saveKeep\lords2.inf") { Copy-IntoGame "$saveKeep\lords2.inf" "$Game\lords2.inf" }
+        Remove-Item $saveKeep -Recurse -Force
+    }
 }
