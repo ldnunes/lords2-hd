@@ -2,7 +2,7 @@
 # click-through, its sound muted) by posting messages to it: nothing touches the real mouse, keyboard
 # or screen. Positions are the game's own coordinates (640x480; on the widened map x runs negative
 # over the spare columns, as drive.ps1's wclick).
-#   wait:<seconds>  click:<x>,<y>  rclick:<x>,<y>  move:<x>,<y>  key:{ESC}|{ENTER}|...  shot:<name>
+#   wait:<seconds>  click:<x>,<y>  rclick:<x>,<y>  rdown:<x>,<y> rup:<x>,<y> (a right drag)  move:<x>,<y>  key:{ESC}|{ENTER}|...  shot:<name>
 #   char:<text> (typed characters)  mods:<n> (hold 1 Shift, 2 Ctrl, 3 both, 0 let go; e.g. mods:2 key:1 mods:0 = Ctrl+1)
 # -Start launches the game first (and waits for its window); -Stop closes it at the end.
 [CmdletBinding(PositionalBinding = $false)]
@@ -41,6 +41,8 @@ foreach ($step in $Steps) {
         'click'  { $l = XY $arg; Post 1 0 $l; Start-Sleep -Milliseconds 120; Post 2 0 $l; Start-Sleep -Milliseconds 80; Post 3 0 $l; Start-Sleep -Milliseconds 60 }
         'rclick' { $l = XY $arg; Post 1 0 $l; Start-Sleep -Milliseconds 120; Post 5 0 $l; Start-Sleep -Milliseconds 80; Post 6 0 $l; Start-Sleep -Milliseconds 60 }
         'down'   { $l = XY $arg; Post 1 0 $l; Start-Sleep -Milliseconds 120; Post 2 0 $l; Start-Sleep -Milliseconds 80 }
+        'rdown'  { $l = XY $arg; Post 1 0 $l; Start-Sleep -Milliseconds 120; Post 5 0 $l; Start-Sleep -Milliseconds 80 }   # the right button: down here ...
+        'rup'    { $l = XY $arg; Post 1 0 $l; Start-Sleep -Milliseconds 120; Post 6 0 $l; Start-Sleep -Milliseconds 60 }   # ... up there (a right drag)
         'up'     { $l = XY $arg; Post 1 0 $l; Start-Sleep -Milliseconds 120; Post 3 0 $l; Start-Sleep -Milliseconds 60 }
         'burst'  { Get-ChildItem $game -Filter "lords2hd-burst-*.bmp" | Remove-Item; Post 9 ([int]$arg) 0 }   # keep the next n frames shown
         'getburst' {   # end the burst, save it as shots\<name>\NN-<ms>.png

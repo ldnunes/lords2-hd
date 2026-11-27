@@ -162,13 +162,13 @@ TEST(controls_modern_shift_adds_and_takes_away)
 	g_remote = TRUE; g_remoteMods = RMOD_SHIFT;   // (the driver's Shift)
 	t_bc_boxFigs[1] = 1;
 	h_bc_box(BC_SIDE, 1, 0, 0, 0, 0, 200, 200);   // group 5
-	bc_press();                                   // the next press: what is selected now
+	bc_press(FALSE);                                   // the next press: what is selected now
 	memset(t_bc_boxFigs, 0, sizeof t_bc_boxFigs); t_bc_boxFigs[5] = 1;
 	h_bc_box(BC_SIDE, 0, 0, 0, 0, 0, 200, 200);   // held: shown added already
 	CHECK(t_bc_sel(1) && t_bc_sel(4));
 	h_bc_box(BC_SIDE, 1, 0, 0, 0, 0, 200, 200);
 	for (int i = 1; i <= 5; i++) CHECK(t_bc_sel(i));
-	bc_press();
+	bc_press(FALSE);
 	h_bc_box(BC_SIDE, 1, 0, 0, 0, 0, 200, 200);   // Shift on group 6 again: off
 	CHECK(t_bc_sel(1) && !t_bc_sel(4) && !t_bc_sel(5));
 	t_bc_end();
@@ -300,5 +300,42 @@ TEST(controls_modern_hooks_go_in)   // [Game] BattleControls=1: its hooks on the
 	CHECK(!g_bcSet && o_bc_box == NULL && o_click_order == NULL && o_right_click == NULL);
 	free(log);
 	t_unmap_game();
+	t_bc_end();
+}
+
+TEST(controls_modern_right_drag_lines_the_groups_up)
+{
+	t_bc_battle(TRUE);
+	t_bc_army();
+	BYTE both[0x51] = { 0 }; both[5] = both[6] = 1;
+	bc_apply(both, TRUE);
+	*(int *)0x005651d0 = 1;
+	*(int *)0x00553f88 = 50; *(int *)0x00553f94 = 40;   // the right button down at 50,40 ...
+	bc_press(TRUE);
+	*(int *)0x00553f88 = 30; *(int *)0x00553f94 = 44;   // ... let go at 30,44
+	*(BYTE *)0x004e6900 = 1;
+	h_right_click();
+	REQUIRE(t_bc_orders == 2);
+	// group 6 (east of 5) takes the east end, 5 the west: neither crosses the other's way
+	CHECK_EQ(t_bc_og[0], 5); CHECK_EQ(t_bc_ox[0], 30); CHECK_EQ(t_bc_oy[0], 44);
+	CHECK_EQ(t_bc_og[1], 6); CHECK_EQ(t_bc_ox[1], 50); CHECK_EQ(t_bc_oy[1], 40);
+	CHECK(!g_bcDrag);
+
+	t_unit(7, BC_SIDE, 15, 10, 8); GRP_B(8, 2) = 1;      // three groups: one in the middle
+	BYTE three[0x51] = { 0 }; three[5] = three[6] = three[8] = 1;
+	bc_apply(three, TRUE);
+	t_bc_orders = 0;
+	*(int *)0x00553f88 = 30; *(int *)0x00553f94 = 40; bc_press(TRUE);
+	*(int *)0x00553f88 = 50; h_right_click();
+	REQUIRE(t_bc_orders == 3);
+	CHECK_EQ(t_bc_ox[0], 30); CHECK_EQ(t_bc_ox[1], 50); CHECK_EQ(t_bc_ox[2], 40);   // groups 5, 6, 8
+	for (int k = 0; k < 3; k++) CHECK_EQ(t_bc_oy[k], 40);
+
+	t_bc_orders = 0;                                     // a short drag is a click: places kept
+	bc_apply(both, TRUE);
+	*(int *)0x00553f88 = 40; bc_press(TRUE);
+	*(int *)0x00553f88 = 41; h_right_click();
+	REQUIRE(t_bc_orders == 2);
+	CHECK_EQ(t_bc_ox[0], 37); CHECK_EQ(t_bc_ox[1], 46);
 	t_bc_end();
 }

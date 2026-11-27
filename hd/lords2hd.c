@@ -7785,7 +7785,7 @@ static volatile int g_testOrder;   // remote testing: march every human group to
 static void bc_sync(void);
 static BOOL bc_input(void);
 static BOOL bc_key(WPARAM vk, BOOL repeat);
-static void bc_press(void);
+static void bc_press(BOOL right);
 static void bc_list(char *s, int n);
 static LRESULT remote_message(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 {
@@ -7983,7 +7983,7 @@ static LRESULT remote_message(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 		if (n == 3 && btnDown) { btnDown = FALSE; return 0; }
 		if (army_panel_at(fx, fy)) return 0; // nor its moves: the map would point the army there
 	}
-	if (n == 2) bc_press();
+	if (n == 2 || n == 5) bc_press(n == 5);
 	if (n == 2) buttons |= MK_LBUTTON; else if (n == 3) buttons &= ~MK_LBUTTON;
 	if (n == 5) buttons |= MK_RBUTTON; else if (n == 6) buttons &= ~MK_RBUTTON;
 	WPARAM held = buttons | ((g_remoteMods & RMOD_SHIFT) ? MK_SHIFT : 0) | ((g_remoteMods & RMOD_CTRL) ? MK_CONTROL : 0);
@@ -8078,7 +8078,7 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 		}
 	}
 	if (msg == WM_KEYDOWN && bc_key(wp, (lp & 0x40000000) != 0)) return 0;   // Modern battle controls: Esc, 1-9
-	if (msg == WM_LBUTTONDOWN) bc_press();
+	if (msg == WM_LBUTTONDOWN || msg == WM_RBUTTONDOWN) bc_press(msg == WM_RBUTTONDOWN);
 	if (msg == WM_MOUSEWHEEL && (cz_wheel(wp, lp) || wz_wheel(wp, lp))) return 0;   // the county map or a battle's field: the wheel zoom
 	if (msg >= WM_MOUSEFIRST && msg <= WM_MOUSELAST && msg != WM_MOUSEWHEEL) {
 		int x = (short)LOWORD(lp), y = (short)HIWORD(lp);
@@ -13038,6 +13038,8 @@ static BOOL g_bcSet, g_bcOk;       // [Game] BattleControls=1 as read; its hooks
 static BOOL g_bcModern, g_bcInBattle;   // this battle's scheme (taken as it starts); in a battle at the last look
 static BYTE g_bcPrev[0x51];        // the selected groups when the left button went down (Shift adds to them)
 static int g_bcLastKey; static DWORD g_bcLastKeyT;   // the last 1-9 and when (N twice)
+static BOOL g_bcDrag; static int g_bcDragX, g_bcDragY;   // the right button went down on the field, on that cell
+#define BC_LINE_MIN 3                // a right drag at least this many cells long: the groups stand along it
 // the game's functions they call (the tests put stand-ins here)
 static void (__cdecl *gp_order)(int, int, int, int, int, int) = (void *)0x00479e90;
 static void (__cdecl *gp_select)(unsigned) = (void *)0x00478987;
@@ -13140,7 +13142,14 @@ static void bc_deselect(void)
 	bc_counts();
 	bc_log("deselect");
 }
-static void bc_press(void) { if (bc_input()) bc_groups(g_bcPrev); }
+// A button went down: the left: what is selected (Shift adds to it); the right: the cell, where a drag starts
+static void bc_press(BOOL right)
+{
+	if (!bc_input()) return;
+	if (!right) { bc_groups(g_bcPrev); return; }
+	g_bcDrag = BC_ON_FIELD;
+	g_bcDragX = BC_CELL_X; g_bcDragY = BC_CELL_Y;
+}
 // Where a group goes when the selection moves to x, y: as far along its place (ox, oy from the selection's
 // middle) as the ground is like the target cell's, else the cell itself (they converge into a gap).
 static void bc_place(int x, int y, int ox, int oy, int *px, int *py)
@@ -13157,6 +13166,37 @@ static void bc_place(int x, int y, int ox, int oy, int *px, int *py)
 		return;
 	}
 }
+// Places along a right drag from ax, ay to bx, by: n groups evenly from end to end (one: the middle), each taking
+// the place in the order the groups' middles (cx, cy) lie along it, so no two cross each other's way.
+static void bc_line(const BYTE sel[0x51], int n, const int cx[0x51], const int cy[0x51], int ax, int ay, int bx, int by,
+	int lx[0x51], int ly[0x51])
+{
+	int order[0x51], m = 0;
+	long key[0x51];
+	for (int g = 1; g < 0x51; g++) if (sel[g]) { key[g] = (long)(cx[g] - ax) * (bx - ax) + (long)(cy[g] - ay) * (by - ay); order[m++] = g; }
+	for (int i = 1; i < m; i++)   // (a few groups: insertion sort, ties by group number)
+		for (int j = i; j > 0 && key[order[j]] < key[order[j - 1]]; j--) { int s = order[j]; order[j] = order[j - 1]; order[j - 1] = s; }
+	for (int k = 0; k < m; k++) {
+		int g = order[k];
+		if (n < 2) { lx[g] = (ax + bx) / 2; ly[g] = (ay + by) / 2; continue; }
+		lx[g] = ax + ((bx - ax) * k * 2 + (n - 1) * (bx >= ax ? 1 : -1)) / (2 * (n - 1));   // (rounded)
+		ly[g] = ay + ((by - ay) * k * 2 + (n - 1) * (by >= ay ? 1 : -1)) / (2 * (n - 1));
+	}
+}
+// What a right click on x, y attacks: the game's own target (FUN_0047ed9b: a gate for catapults, an enemy) when it
+// set one, else an enemy standing on the cell or the one below it (a man is drawn above his cell). The game's
+// own is often missing: it counts the selected men by the type of figure DAT_0053e8f8, whatever loop left that.
+static int bc_target(int x, int y)
+{
+	if (BC_TARGET) return BC_TARGET;
+	for (int k = 0; k < 2; k++) {
+		int cy = y + k;
+		if (x < 0 || x > 79 || cy < 0 || cy > 79) continue;
+		int f = BCELL(x, cy)[5];
+		if (f > 0 && f < 0x51 && FIG(f)[0x2c] && !bc_own(f) && FIG(f)[0x31] != 2) return f;
+	}
+	return 0;
+}
 // The right click on the field: an order for each selected group, sent as the game sends yours (FUN_0043c634:
 // the sound and the mark once, then the order), with the group the only one selected while it gets it (an
 // attack splits a group of archers and soldiers, and the game would make every selected figure the new group).
@@ -13165,7 +13205,7 @@ static void bc_command(void)
 	BYTE sel[0x51], after[0x51] = { 0 };
 	int n = bc_groups(sel);
 	if (!n || *(int *)0x00553c6c) return;
-	int me = BC_PLAYER, x = BC_CELL_X, y = BC_CELL_Y, target = BC_TARGET, fire = BC_FIRE;
+	int me = BC_PLAYER, x = BC_CELL_X, y = BC_CELL_Y, target = bc_target(x, y), fire = BC_FIRE;
 	int sx[0x51] = { 0 }, sy[0x51] = { 0 }, cnt[0x51] = { 0 }, mx = 0, my = 0;
 	for (int i = 1; i < 0x51; i++) {
 		int g = bc_group_of(i);
@@ -13173,12 +13213,19 @@ static void bc_command(void)
 	}
 	for (int g = 1; g < 0x51; g++) if (sel[g]) { sx[g] /= cnt[g]; sy[g] /= cnt[g]; mx += sx[g]; my += sy[g]; }
 	mx /= n; my /= n;
+	// a right drag (Total War's): the groups side by side along it, in the order they stand across it
+	int lx[0x51], ly[0x51];
+	int ddx = x - g_bcDragX, ddy = y - g_bcDragY;
+	BOOL line = !target && g_bcDrag && (abs(ddx) >= BC_LINE_MIN || abs(ddy) >= BC_LINE_MIN);
+	g_bcDrag = FALSE;
+	if (line) bc_line(sel, n, sx, sy, g_bcDragX, g_bcDragY, x, y, lx, ly);
 	gp_sound(target ? 2 : *(int *)0x00553eec == 2 ? 3 : 1);
 	*(int *)0x00553f84 = 0x1e; *(int *)0x00553f14 = x; *(int *)0x00553f18 = y; *(int *)0x0059154c = 0;
 	for (int g = 1; g < 0x51; g++) {
 		if (!sel[g]) continue;
 		int gx = x, gy = y;
-		if (!target && n > 1) bc_place(x, y, sx[g] - mx, sy[g] - my, &gx, &gy);
+		if (line) bc_place(x, y, lx[g] - x, ly[g] - y, &gx, &gy);
+		else if (!target && n > 1) bc_place(x, y, sx[g] - mx, sy[g] - my, &gx, &gy);
 		BYTE one[0x51] = { 0 }, now[0x51];
 		one[g] = 1;
 		bc_apply(one, FALSE);
@@ -13189,7 +13236,8 @@ static void bc_command(void)
 			GRP_B(g, 0x2a) = 0;
 			if (g_blog && g_battleLog >= 1) blog("order ends Mop-Up for group %d", g);
 		}
-		if (g_blog && g_battleLog >= 1) blog("your order: group %d to %d,%d target %d formation 0 (modern)", g, gx, gy, target);
+		if (g_blog && g_battleLog >= 1) blog("your order: group %d to %d,%d target %d formation 0 (modern; the game's target %d, on the cell %d)", g, gx, gy, target,
+			BC_TARGET, x >= 0 && x < 80 && y >= 0 && y < 80 ? BCELL(x, y)[5] : -1);
 		gp_order(g, gx, gy, target, fire, 0);
 		bc_groups(now);
 		for (int k = 1; k < 0x51; k++) after[k] |= now[k];
@@ -13282,7 +13330,8 @@ static int __cdecl h_click_order(void)
 static int __cdecl h_right_click(void)
 {
 	if (!bc_modern()) return o_right_click();
-	if (*(BYTE *)0x004e6900 && BC_ON_FIELD) { bc_command(); return 1; }
+	if (*(BYTE *)0x004e6900 && BC_ON_FIELD) { bc_command(); g_bcDrag = FALSE; return 1; }
+	if (*(BYTE *)0x004e6900) g_bcDrag = FALSE;
 	BOOL left = *(BYTE *)0x004e6900 == 0 && *(BYTE *)0x004eafb4;
 	int r = o_right_click();
 	int f = *(int *)0x0056d5d0;
