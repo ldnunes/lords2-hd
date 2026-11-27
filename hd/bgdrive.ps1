@@ -3,6 +3,7 @@
 # or screen. Positions are the game's own coordinates (640x480; on the widened map x runs negative
 # over the spare columns, as drive.ps1's wclick).
 #   wait:<seconds>  click:<x>,<y>  rclick:<x>,<y>  move:<x>,<y>  key:{ESC}|{ENTER}|...  shot:<name>
+#   char:<text> (typed characters)  mods:<n> (hold 1 Shift, 2 Ctrl, 3 both, 0 let go; e.g. mods:2 key:1 mods:0 = Ctrl+1)
 # -Start launches the game first (and waits for its window); -Stop closes it at the end.
 [CmdletBinding(PositionalBinding = $false)]
 param(
@@ -92,6 +93,8 @@ foreach ($step in $Steps) {
         'wasd' { Post 15 ([int]$arg) 0 }   # WASD held: 1 A, 2 D, 4 W, 8 S, 0 released
         'battleend' { Post 11 ([int]$arg) 0 }   # (battleend:1 leaves it where the game puts it)   # testing: show the end-of-battle scroll and video over a running battle
         'edge'   { Post 7 ([int]$arg) 0 }   # mouse held at screen edges: 1 left, 2 right, 4 top, 8 bottom, 0 off
+        'char'   { foreach ($c in $arg.ToCharArray()) { Post 28 ([int][char]$c) 0; Start-Sleep -Milliseconds 40 } }   # typed characters (WM_CHAR), as the game reads H and V
+        'mods'   { Post 29 ([int]$arg) 0; Start-Sleep -Milliseconds 40 }   # hold modifiers until the next mods: 1 Shift, 2 Ctrl, 3 both, 0 let go
         'key'    {
             if ($keys.ContainsKey($arg)) { Post 4 $keys[$arg] 0 }
             else { foreach ($c in $arg.ToCharArray()) { Post 4 ([int][char]([string]$c).ToUpper()) 0; Start-Sleep -Milliseconds 40 } }

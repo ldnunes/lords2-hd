@@ -110,7 +110,7 @@ static void draw_timed(int which, LARGE_INTEGER t0)
 // [Debug] Remote=1: testing without the user's mouse, screen or speakers. The window is cloaked
 // and click-through, the sound muted, and hd\bgdrive.ps1 posts WM_REMOTE + n messages to it:
 // 1 move, 2/3 left down/up, 5/6 right down/up (lParam = game x, y), 4 key (wParam = virtual key),
-// 0x10 screenshot (the 2x picture as lords2hd-shot.bmp next to the game).
+// 28 a typed character, 29 Shift/Ctrl held, 0x10 screenshot (the 2x picture as lords2hd-shot.bmp next to the game).
 static BOOL g_remote;
 static BOOL g_lbDown; // the left button, as the driver last sent it (left_button_down)
 // An open drop-down menu in the zoomed-out battle (screen 50): the game draws it at battlefield
@@ -126,6 +126,16 @@ static BOOL g_battleEndKeep;     // testing (remote message 11 with wParam 1): t
 static POINT g_fake;                // the pretend mouse, in game coordinates
 static volatile LONG g_shotWanted, g_shot1xWanted;
 #define WM_REMOTE (WM_APP + 0x100)
+// The driver's held modifier keys (remote message 29: bit 1 Shift, 2 Ctrl). mod_down() is how the patch's own
+// code asks whether Shift or Ctrl is held, so a driven test sees them as a player's would.
+#define RMOD_SHIFT 1
+#define RMOD_CTRL 2
+static int g_remoteMods;
+static BOOL mod_down(int vk)
+{
+	if (g_remote && (vk == VK_SHIFT ? (g_remoteMods & RMOD_SHIFT) : vk == VK_CONTROL ? (g_remoteMods & RMOD_CTRL) : 0)) return TRUE;
+	return GetKeyState(vk) < 0;
+}
 static void shot_save(const DWORD *px, int w, int h);
 static BOOL g_wantWide;
 static BOOL g_hdScreens = TRUE, g_hdTiles = TRUE, g_hdText = TRUE, g_shoreWaves = TRUE;
@@ -4985,7 +4995,7 @@ static void menu_show_panel(BOOL mods)
 static const char *upscale_name(void) { return g_upscaleCR == 2 ? "FSR 1" : g_upscaleCR ? "Catmull-Rom" : "bilinear"; }
 static BOOL menu_key(int vk)
 {
-	if (vk == VK_F10 && GetKeyState(VK_CONTROL) < 0) { // Ctrl+F10: the FPS counter, off / simple / detailed
+	if (vk == VK_F10 && mod_down(VK_CONTROL)) { // Ctrl+F10: the FPS counter, off / simple / detailed
 		InterlockedExchange(&g_statsOn, (g_statsOn + 1) % 3);
 		ini_set("Display", "FpsCounter", g_statsOn);
 		logf_("FPS counter: %d", (int)g_statsOn);
@@ -5000,7 +5010,7 @@ static BOOL menu_key(int vk)
 	int n = menu_tab_count(g_menuTab);
 	switch (vk) {
 	case VK_ESCAPE: menu_toggle(); break;
-	case VK_TAB: menu_set_tab(g_menuTab + (GetKeyState(VK_SHIFT) < 0 ? -1 : 1)); break;
+	case VK_TAB: menu_set_tab(g_menuTab + (mod_down(VK_SHIFT) ? -1 : 1)); break;
 	case VK_UP: g_menuSel = (g_menuSel + n - 1) % n; break;
 	case VK_DOWN: g_menuSel = (g_menuSel + 1) % n; break;
 	case VK_RETURN: case VK_SPACE: case VK_LEFT: case VK_RIGHT: menu_change(kMenuTabItems[g_menuTab][g_menuSel]); break;
@@ -7778,6 +7788,10 @@ static LRESULT remote_message(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 	if (n == 0x10) {
 		music_status(); // sound is muted in remote mode: the log says whether the music stream is playing
 		logf_("view: map column %d, first x %d, selected county %d", *(int *)0x005651b4, *(int *)0x0052afdc, *(int *)0x0057c93c);
+		if (IN_BATTLE_NOW()) // the driver's mouse as the battle reads it (window, cursor, scaled), and what is selected
+			logf_("battle mouse: driver %d,%d  game %d,%d  scaled %d,%d  zoom %d  selected figures %d, group %d",
+				g_fake.x, g_fake.y, *(short *)0x004eabbe, *(short *)0x004eabc0, *(int *)0x004e65fc, *(int *)0x004e65f4,
+				battle_zoom_on(), *(int *)0x00553078, *(int *)0x0053e984);
 		InterlockedExchange(&g_shotWanted, 1);
 		InterlockedExchange(&g_forcePresent, 1);
 		mark_dirty();
@@ -7932,6 +7946,17 @@ static LRESULT remote_message(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 		CallWindowProcA(g_gameProc, hwnd, WM_KEYDOWN, wp, 1);
 		return CallWindowProcA(g_gameProc, hwnd, WM_KEYUP, wp, 0xC0000001);
 	}
+	if (n == 28) return CallWindowProcA(g_gameProc, hwnd, WM_CHAR, wp, 1);   // a typed character (the game reads H and V so)
+	if (n == 29) {   // Shift / Ctrl held (bit 1 / 2) until the next message 29: the game sees their key-down and key-up
+		static const struct { int bit; WPARAM vk; } kMods[] = { { RMOD_SHIFT, VK_SHIFT }, { RMOD_CTRL, VK_CONTROL } };
+		int want = (int)wp & (RMOD_SHIFT | RMOD_CTRL);
+		for (int i = 0; i < 2; i++) {
+			if ((want & kMods[i].bit) && !(g_remoteMods & kMods[i].bit)) CallWindowProcA(g_gameProc, hwnd, WM_KEYDOWN, kMods[i].vk, 1);
+			if (!(want & kMods[i].bit) && (g_remoteMods & kMods[i].bit)) CallWindowProcA(g_gameProc, hwnd, WM_KEYUP, kMods[i].vk, 0xC0000001);
+		}
+		g_remoteMods = want;
+		return 0;
+	}
 	static const UINT mouse[] = { 0, WM_MOUSEMOVE, WM_LBUTTONDOWN, WM_LBUTTONUP, 0, WM_RBUTTONDOWN, WM_RBUTTONUP };
 	static WPARAM buttons;
 	if (n < 1 || n > 6 || !mouse[n]) return 0;
@@ -7952,7 +7977,8 @@ static LRESULT remote_message(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 	}
 	if (n == 2) buttons |= MK_LBUTTON; else if (n == 3) buttons &= ~MK_LBUTTON;
 	if (n == 5) buttons |= MK_RBUTTON; else if (n == 6) buttons &= ~MK_RBUTTON;
-	return CallWindowProcA(g_gameProc, hwnd, mouse[n], buttons, lp);
+	WPARAM held = buttons | ((g_remoteMods & RMOD_SHIFT) ? MK_SHIFT : 0) | ((g_remoteMods & RMOD_CTRL) ? MK_CONTROL : 0);
+	return CallWindowProcA(g_gameProc, hwnd, mouse[n], held, lp);
 }
 
 static void remote_hide(HWND hwnd)
@@ -12962,6 +12988,10 @@ static void __cdecl h_order(int g, int x, int y, int target, int fire, int forma
 		*(BYTE *)(0x0056654a + g * 0x34) = 0;
 		if (g_blog && g_battleLog >= 1) blog("order ends Mop-Up for group %d", g);
 	}
+	// (the battle log: your own orders, from a click, H / V or a multiplayer message; not the computer's)
+	if (g_blog && g_battleLog >= 1 && ((ret > 0x0043c634 && ret < 0x0043c885) || (ret > 0x00448137 && ret < 0x00448300)))
+		blog("your order: group %d to %d,%d target %d formation %d (%s)", g, x, y, target, formation,
+			ret < 0x0043c77a ? "click" : ret < 0x0043c885 ? "H/V" : "multiplayer");
 	o_order(g, x, y, target, fire, formation);
 }
 

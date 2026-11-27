@@ -1,6 +1,35 @@
 /* t_input.c - 1.5.1 and 1.5.2 fixes: the scroll keys, the zoomed battle's frame numbers and start-up hold, and the
  * windows moved to the middle of the wide map (the Town Center). Our own code. Included by tests.c. */
 
+/* The test driver's typed characters (remote 28) and held Shift/Ctrl (remote 29): the game sees WM_CHAR and the
+ * modifier's key-down and key-up, and mod_down() sees them held. */
+static UINT t_recMsg[8]; static WPARAM t_recWp[8]; static int t_recN;
+static LRESULT CALLBACK t_record_proc(HWND h, UINT m, WPARAM w, LPARAM l)
+{
+	(void)h; (void)l;
+	if (t_recN < 8) { t_recMsg[t_recN] = m; t_recWp[t_recN] = w; t_recN++; }
+	return 0;
+}
+TEST(remote_driver_types_characters_and_holds_modifiers)
+{
+	WNDPROC proc = g_gameProc; BOOL remote = g_remote;
+	g_gameProc = t_record_proc; g_remote = TRUE; g_remoteMods = 0; t_recN = 0;
+	remote_message(NULL, WM_REMOTE + 28, 'v', 0);
+	CHECK_EQ(t_recN, 1); CHECK_EQ(t_recMsg[0], WM_CHAR); CHECK_EQ(t_recWp[0], 'v');
+	t_recN = 0;
+	remote_message(NULL, WM_REMOTE + 29, RMOD_CTRL, 0);          // Ctrl down
+	CHECK_EQ(t_recN, 1); CHECK_EQ(t_recMsg[0], WM_KEYDOWN); CHECK_EQ(t_recWp[0], VK_CONTROL);
+	CHECK(mod_down(VK_CONTROL)); CHECK(!mod_down(VK_SHIFT) || GetKeyState(VK_SHIFT) < 0);
+	t_recN = 0;
+	remote_message(NULL, WM_REMOTE + 29, RMOD_CTRL | RMOD_SHIFT, 0);   // Shift too: only Shift's key-down is new
+	CHECK_EQ(t_recN, 1); CHECK_EQ(t_recWp[0], VK_SHIFT);
+	t_recN = 0;
+	remote_message(NULL, WM_REMOTE + 29, 0, 0);                   // let go of both
+	CHECK_EQ(t_recN, 2); CHECK_EQ(t_recMsg[0], WM_KEYUP); CHECK_EQ(t_recMsg[1], WM_KEYUP);
+	CHECK_EQ(g_remoteMods, 0);
+	g_gameProc = proc; g_remote = remote;
+}
+
 /* WASD and the arrow keys, each on its own switch; only the letters are kept from the game as typed characters. */
 TEST(scroll_keys_letters_and_arrows)
 {
