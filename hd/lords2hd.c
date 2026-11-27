@@ -7781,6 +7781,12 @@ static void client_to_game_(int *x, int *y, const int *x0, const int *y0)
 static int g_fakeEdge;
 static volatile int g_testMopUp;   // remote testing: run Mop-Up for this side at the next battle step
 static volatile int g_testOrder;   // remote testing: march every human group to a cell
+// Modern battle controls ([Game] BattleControls, below at bc_*): the keys and the left press they take first
+static void bc_sync(void);
+static BOOL bc_input(void);
+static BOOL bc_key(WPARAM vk, BOOL repeat);
+static void bc_press(void);
+static void bc_list(char *s, int n);
 static LRESULT remote_message(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 {
 	int n = msg - WM_REMOTE;
@@ -7792,6 +7798,7 @@ static LRESULT remote_message(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 			logf_("battle mouse: driver %d,%d  game %d,%d  scaled %d,%d  zoom %d  selected figures %d, group %d",
 				g_fake.x, g_fake.y, *(short *)0x004eabbe, *(short *)0x004eabc0, *(int *)0x004e65fc, *(int *)0x004e65f4,
 				battle_zoom_on(), *(int *)0x00553078, *(int *)0x0053e984);
+		if (IN_BATTLE_NOW() && bc_input()) { char s[256]; bc_list(s, sizeof s); logf_("battle controls Modern: selected groups%s", s); }
 		InterlockedExchange(&g_shotWanted, 1);
 		InterlockedExchange(&g_forcePresent, 1);
 		mark_dirty();
@@ -7943,6 +7950,7 @@ static LRESULT remote_message(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 	if (n == 4) {
 		if (menu_key((int)wp)) return 0;
 		if ((wp == VK_OEM_COMMA || wp == VK_OEM_PERIOD) && cycle_key(wp == VK_OEM_PERIOD ? 1 : -1)) return 0;
+		if (bc_key(wp, FALSE)) return 0;
 		CallWindowProcA(g_gameProc, hwnd, WM_KEYDOWN, wp, 1);
 		return CallWindowProcA(g_gameProc, hwnd, WM_KEYUP, wp, 0xC0000001);
 	}
@@ -7975,6 +7983,7 @@ static LRESULT remote_message(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 		if (n == 3 && btnDown) { btnDown = FALSE; return 0; }
 		if (army_panel_at(fx, fy)) return 0; // nor its moves: the map would point the army there
 	}
+	if (n == 2) bc_press();
 	if (n == 2) buttons |= MK_LBUTTON; else if (n == 3) buttons &= ~MK_LBUTTON;
 	if (n == 5) buttons |= MK_RBUTTON; else if (n == 6) buttons &= ~MK_RBUTTON;
 	WPARAM held = buttons | ((g_remoteMods & RMOD_SHIFT) ? MK_SHIFT : 0) | ((g_remoteMods & RMOD_CTRL) ? MK_CONTROL : 0);
@@ -8032,6 +8041,7 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 {
 	jen_sync();   // Jen With a B's castle and field mods: out as a multiplayer game starts, back after it (the game's thread)
 	mp_rules_sync();   // multiplayer rules: who we are, for our dplayx.dll
+	bc_sync();         // battle controls: Classic or Modern, taken as a battle starts
 	if (msg == WM_LBUTTONDOWN || msg == WM_RBUTTONDOWN || (msg == WM_KEYDOWN && !(lp & 0x40000000))) perf_input(); // latency (perf_end)
 	if (g_clickLog && (msg == WM_LBUTTONDOWN || msg == WM_LBUTTONUP || msg == WM_RBUTTONDOWN || msg == WM_KEYDOWN ||
 		msg == WM_ACTIVATEAPP || msg == WM_ACTIVATE || msg == WM_SETFOCUS || msg == WM_KILLFOCUS ||
@@ -8067,6 +8077,8 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 			return 0;
 		}
 	}
+	if (msg == WM_KEYDOWN && bc_key(wp, (lp & 0x40000000) != 0)) return 0;   // Modern battle controls: Esc, 1-9
+	if (msg == WM_LBUTTONDOWN) bc_press();
 	if (msg == WM_MOUSEWHEEL && (cz_wheel(wp, lp) || wz_wheel(wp, lp))) return 0;   // the county map or a battle's field: the wheel zoom
 	if (msg >= WM_MOUSEFIRST && msg <= WM_MOUSELAST && msg != WM_MOUSEWHEEL) {
 		int x = (short)LOWORD(lp), y = (short)HIWORD(lp);
@@ -8125,13 +8137,16 @@ static HCURSOR (WINAPI *o_SetCursor)(HCURSOR);
 // is typed; the keys are tracked from the window's own key messages (and the test driver).
 static volatile LONG g_wasd;      // 1 left, 2 right, 4 up, 8 down
 static BOOL g_wasdOn = TRUE;
-static BOOL wasd_screen(void) { BYTE s = *(BYTE *)0x004eac50; return (g_wasdOn || g_arrowsOn) && !g_menuOpen && *(int *)0x0052af94 == 3 && (s == 0 || s == 41); }
+// In a Modern battle ([Game] BattleControls=1) the letters don't scroll (they are kept for orders) and the
+// arrow keys always do.
+static BOOL bc_modern(void);
+static BOOL wasd_screen(void) { BYTE s = *(BYTE *)0x004eac50; return (g_wasdOn || g_arrowsOn || bc_modern()) && !g_menuOpen && *(int *)0x0052af94 == 3 && (s == 0 || s == 41); }
 // The letters ([Display] WASD) and the arrow keys ([Display] ArrowKeys; the game itself uses left and
 // right only to move the cursor in a text field, up and down not at all, and neither screen here has one).
-static int wasd_letter(WPARAM vk) { return !g_wasdOn ? 0 : vk == 'A' ? 1 : vk == 'D' ? 2 : vk == 'W' ? 4 : vk == 'S' ? 8 : 0; }
+static int wasd_letter(WPARAM vk) { return !g_wasdOn || bc_modern() ? 0 : vk == 'A' ? 1 : vk == 'D' ? 2 : vk == 'W' ? 4 : vk == 'S' ? 8 : 0; }
 static int wasd_bit(WPARAM vk)
 {
-	if (g_arrowsOn) { if (vk == VK_LEFT) return 1; if (vk == VK_RIGHT) return 2; if (vk == VK_UP) return 4; if (vk == VK_DOWN) return 8; }
+	if (g_arrowsOn || bc_modern()) { if (vk == VK_LEFT) return 1; if (vk == VK_RIGHT) return 2; if (vk == VK_UP) return 4; if (vk == VK_DOWN) return 8; }
 	return wasd_letter(vk);
 }
 static void wasd_edges(POINT *p, int right, int bottom)
@@ -9885,6 +9900,7 @@ typedef void (__cdecl *group_key_t)(int);
 static group_key_t o_group_key;
 static void __cdecl h_group_key(int key)
 {
+	if (!o_group_key) { ((group_key_t)0x0043c910)(key); return; }   // (not hooked: from Modern battle controls, bc_centre)
 	g_wzJump = 0;
 	o_group_key(key);
 	if (g_wzJump == 1) wz_centre_on(g_wzJumpCol, g_wzJumpRow);
@@ -12995,6 +13011,292 @@ static void __cdecl h_order(int g, int x, int y, int target, int fire, int forma
 	o_order(g, x, y, target, fire, formation);
 }
 
+// ---- Modern battle controls ([Game] BattleControls=1; 0 Classic, the game's own, the default) ---------------
+// Single player only. Left selects, right commands: a click on your unit selects its whole group, a box every
+// group with a man inside it, Shift adds them (or takes them away, when all of them were selected already); a
+// right click on the ground moves each selected group, keeping their places to each other, on an enemy attacks
+// it; Esc (when something is selected) or a left click on the ground deselects. 1-9: the game's nine stored
+// selections, Ctrl+N stores (the game's own), Shift+N adds to one, N selects it, N twice also centres on it.
+// Orders are the game's own (FUN_00479e90), one per group, and also while the battle is paused. The game makes a
+// selection that isn't one whole group into a new group (FUN_00478987): in Modern it never sees one, so groups
+// stay as they are. Taken as a battle starts (bc_sync); in Classic none of these hooks are even put in.
+#define BC_PLAYER    (*(int *)0x0057c8cc)
+#define BC_SEL_N     (*(int *)0x00553078)    // selected figures (counted each frame, FUN_00481b9a)
+#define BC_GROUP     (*(int *)0x0053e984)    // the one group the game's own orders and H / V go to
+#define BC_MASK      (((BYTE *)0x0057bfee)[BC_PLAYER * 0x160])   // the player's bit in each figure's +0x0a
+#define BC_ON_FIELD  (*(int *)0x005651d0)    // the cursor is on the field (FUN_0047ed9b, each frame)
+#define BC_CELL_X    (*(int *)0x00553f88)    // the cell under it
+#define BC_CELL_Y    (*(int *)0x00553f94)
+#define BC_TARGET    (*(int *)0x005533b8)    // the enemy figure under it, with something selected
+#define BC_FIRE      (*(int *)0x0053e874)
+#define BC_HOVER_SEL (*(int *)0x0057cac8)    // your figure under it, with something selected
+#define BC_HOVER     (*(int *)0x00553f90)    // your figure under it, with nothing selected
+#define BC_CTRL      (*(int *)0x004df3a8)    // the game's own Ctrl held
+#define BC_STORED(k) ((BYTE *)0x00553400 + (k) * 0x18)   // stored selection k: 10 bytes of figure bits, +0x0a in use
+#define BC_BAD_CELL  (0x10 | 0x40 | 0x20)   // blocked, water, moat
+static BOOL g_bcSet, g_bcOk;       // [Game] BattleControls=1 as read; its hooks went in at start-up
+static BOOL g_bcModern, g_bcInBattle;   // this battle's scheme (taken as it starts); in a battle at the last look
+static BYTE g_bcPrev[0x51];        // the selected groups when the left button went down (Shift adds to them)
+static int g_bcLastKey; static DWORD g_bcLastKeyT;   // the last 1-9 and when (N twice)
+// the game's functions they call (the tests put stand-ins here)
+static void (__cdecl *gp_order)(int, int, int, int, int, int) = (void *)0x00479e90;
+static void (__cdecl *gp_select)(unsigned) = (void *)0x00478987;
+static void (__cdecl *gp_sound)(int) = (void *)0x00499cb1;
+static void (__cdecl *gp_recall)(int);   // NULL: FUN_0043c910 through its camera hook (h_group_key)
+
+static void bc_sync(void)
+{
+	BOOL now = IN_BATTLE_NOW();
+	if (now && !g_bcInBattle) {
+		g_bcModern = g_bcSet && g_bcOk;
+		g_bcLastKey = 0;
+		if (g_bcSet) logf_("battle controls this battle: %s", g_bcModern ? "Modern" : "Classic (Modern's hooks failed)");
+	}
+	g_bcInBattle = now;
+}
+static BOOL bc_modern(void) { bc_sync(); return g_bcModern && IN_BATTLE_NOW() && !*(int *)0x00553030; }
+static BOOL bc_input(void) { BYTE s = SCREEN_ID; return bc_modern() && !g_menuOpen && GAME_MODE == 3 && (s == 41 || s == 42); }
+static BOOL bc_shift(void) { return (g_remote && (g_remoteMods & RMOD_SHIFT)) || (GetKeyState(VK_SHIFT) & 0x8000); }
+static BOOL bc_own(int i) { BYTE *f = FIG(i); return f[0x2c] && f[0x2c] == (BYTE)BC_PLAYER; }
+static int bc_group_of(int i) { int g = FIG_S(i, 0x178); return g > 0 && g < 0x51 ? g : 0; }
+// The groups with a selected figure of yours; returns how many.
+static int bc_groups(BYTE sel[0x51])
+{
+	int n = 0;
+	memset(sel, 0, 0x51);
+	for (int i = 1; i < 0x51; i++) {
+		int g = bc_group_of(i);
+		if (g && bc_own(i) && FIG(i)[0x09] == (BYTE)BC_PLAYER && !sel[g]) sel[g] = 1, n++;
+	}
+	return n;
+}
+static void bc_list(char *s, int n)
+{
+	BYTE sel[0x51];
+	int k = 0;
+	s[0] = 0;
+	bc_groups(sel);
+	for (int g = 1; g < 0x51 && k < n - 8; g++) if (sel[g]) k += snprintf(s + k, n - k, " %d", g);
+	if (!k) snprintf(s, n, " none");
+}
+// Selects every figure of yours in the groups of sel and no other; all: also the other figures' marks off, as
+// the game's own deselect (FUN_00479a71). Returns the figures selected.
+static int bc_apply(const BYTE sel[0x51], BOOL all)
+{
+	BYTE me = (BYTE)BC_PLAYER, m = BC_MASK;
+	int n = 0;
+	for (int i = 1; i < 0x51; i++) {
+		BYTE *f = FIG(i);
+		int g = bc_group_of(i);
+		if (g && bc_own(i) && sel[g]) { f[0x09] = me; f[0x0a] |= m; n++; }
+		else {
+			BOOL was = f[0x09] == me;
+			if (was) f[0x09] = 0;
+			if (was || all) f[0x0a] &= (BYTE)~m;
+		}
+	}
+	*(int *)0x0053e9ac = 1;   // (the side panel drawn again)
+	return n;
+}
+// What FUN_00478987 counts for the side panel and the siege orders (catapults, ...), without its regroup.
+static void bc_counts(void)
+{
+	int c7 = 0, c8 = 0, c9 = 0, c10 = 0, other = 0, ground = 0;
+	for (int i = 1; i < 0x51; i++) {
+		BYTE *f = FIG(i);
+		if (!f[0x2c] || f[0x09] != (BYTE)BC_PLAYER) continue;
+		switch (f[0x12]) {
+		case 7: c7++; break;
+		case 8: c8++; break;
+		case 9: c9++; break;
+		case 10: c10++; ground = ((BYTE *)0x005440e7)[*(int *)(f + 0x1c)]; break;
+		default: other++;
+		}
+	}
+	if (!!c7 + !!c8 + !!c9 + !!c10 + !!other > 1) c7 = c8 = c9 = c10 = other = ground = 0;
+	*(int *)0x00553ef0 = c7; *(int *)0x005533c0 = c8; *(int *)0x00569504 = c9;
+	*(int *)0x0053e8bc = c10; *(int *)0x00568968 = ground; *(int *)0x00565404 = other;
+}
+// Shift: the box's groups added to those selected before, or taken away when every one of them was selected.
+static void bc_combine(const BYTE prev[0x51], const BYTE box[0x51], BOOL shift, BYTE out[0x51])
+{
+	if (!shift) { memcpy(out, box, 0x51); return; }
+	BOOL any = FALSE, allIn = TRUE;
+	for (int g = 1; g < 0x51; g++) if (box[g]) { any = TRUE; if (!prev[g]) allIn = FALSE; }
+	out[0] = 0;
+	for (int g = 1; g < 0x51; g++) out[g] = any && allIn ? (prev[g] && !box[g]) : (prev[g] || box[g]);
+}
+static void bc_log(const char *why)
+{
+	if (!g_blog || g_battleLog < 1) return;
+	char s[256];
+	bc_list(s, sizeof s);
+	blog("modern %s: groups%s", why, s);
+}
+static void bc_deselect(void)
+{
+	static const BYTE none[0x51];
+	bc_apply(none, TRUE);
+	bc_counts();
+	bc_log("deselect");
+}
+static void bc_press(void) { if (bc_input()) bc_groups(g_bcPrev); }
+// Where a group goes when the selection moves to x, y: as far along its place (ox, oy from the selection's
+// middle) as the ground is like the target cell's, else the cell itself (they converge into a gap).
+static void bc_place(int x, int y, int ox, int oy, int *px, int *py)
+{
+	int steps = abs(ox) > abs(oy) ? abs(ox) : abs(oy);
+	BYTE here = BCELL(x, y)[1] & BC_BAD_CELL;
+	*px = x; *py = y;
+	for (int s = steps; s > 0; s--) {
+		int nx = x + ox * s / steps, ny = y + oy * s / steps;
+		if (nx < 0) nx = 0; if (nx > 79) nx = 79;
+		if (ny < 0) ny = 0; if (ny > 79) ny = 79;
+		if (BCELL(nx, ny)[1] & BC_BAD_CELL & ~here) continue;
+		*px = nx; *py = ny;
+		return;
+	}
+}
+// The right click on the field: an order for each selected group, sent as the game sends yours (FUN_0043c634:
+// the sound and the mark once, then the order), with the group the only one selected while it gets it (an
+// attack splits a group of archers and soldiers, and the game would make every selected figure the new group).
+static void bc_command(void)
+{
+	BYTE sel[0x51], after[0x51] = { 0 };
+	int n = bc_groups(sel);
+	if (!n || *(int *)0x00553c6c) return;
+	int me = BC_PLAYER, x = BC_CELL_X, y = BC_CELL_Y, target = BC_TARGET, fire = BC_FIRE;
+	int sx[0x51] = { 0 }, sy[0x51] = { 0 }, cnt[0x51] = { 0 }, mx = 0, my = 0;
+	for (int i = 1; i < 0x51; i++) {
+		int g = bc_group_of(i);
+		if (g && sel[g] && bc_own(i)) { sx[g] += FIG_S(i, 0x20); sy[g] += FIG_S(i, 0x22); cnt[g]++; }
+	}
+	for (int g = 1; g < 0x51; g++) if (sel[g]) { sx[g] /= cnt[g]; sy[g] /= cnt[g]; mx += sx[g]; my += sy[g]; }
+	mx /= n; my /= n;
+	gp_sound(target ? 2 : *(int *)0x00553eec == 2 ? 3 : 1);
+	*(int *)0x00553f84 = 0x1e; *(int *)0x00553f14 = x; *(int *)0x00553f18 = y; *(int *)0x0059154c = 0;
+	for (int g = 1; g < 0x51; g++) {
+		if (!sel[g]) continue;
+		int gx = x, gy = y;
+		if (!target && n > 1) bc_place(x, y, sx[g] - mx, sy[g] - my, &gx, &gy);
+		BYTE one[0x51] = { 0 }, now[0x51];
+		one[g] = 1;
+		bc_apply(one, FALSE);
+		short *num = (short *)0x00553100 + me;
+		(*num)++;
+		*(int *)0x00591550 = *num;
+		if (fix_on(g_fixMopUp) && GRP_B(g, 0x2a)) {   // the order ends Mop-Up, as yours do (h_order)
+			GRP_B(g, 0x2a) = 0;
+			if (g_blog && g_battleLog >= 1) blog("order ends Mop-Up for group %d", g);
+		}
+		if (g_blog && g_battleLog >= 1) blog("your order: group %d to %d,%d target %d formation 0 (modern)", g, gx, gy, target);
+		gp_order(g, gx, gy, target, fire, 0);
+		bc_groups(now);
+		for (int k = 1; k < 0x51; k++) after[k] |= now[k];
+	}
+	bc_apply(after, FALSE);
+	gp_select((unsigned)me);
+}
+// Stored selections: N selects the groups of the men stored (without moving the view), Shift+N adds the
+// selected men to them.
+static void bc_recall(int k)
+{
+	const BYTE *s = BC_STORED(k);
+	if (!s[0x0a]) return;
+	BYTE sel[0x51] = { 0 };
+	for (int i = 1; i < 0x51; i++)
+		if (bc_own(i) && bc_group_of(i) && (s[(i - 1) >> 3] >> ((i - 1) & 7) & 1)) sel[bc_group_of(i)] = 1;
+	bc_apply(sel, TRUE);
+	gp_select((unsigned)BC_PLAYER);
+	bc_log("recall");
+}
+static void bc_store_add(int k)
+{
+	BYTE *s = BC_STORED(k);
+	BOOL any = FALSE;
+	if (!s[0x0a]) memset(s, 0, 10);
+	for (int i = 1; i < 0x51; i++)
+		if (bc_own(i) && FIG(i)[0x09] == (BYTE)BC_PLAYER) { s[(i - 1) >> 3] |= (BYTE)(1 << ((i - 1) & 7)); any = TRUE; }
+	if (any) s[0x0a] = 1;
+	if (g_blog && g_battleLog >= 1) blog("modern: selection added to %d", k + 1);
+}
+// N twice: the game's own recall, which centres the view on it (its regroup is ours, h_select)
+static void bc_centre(int vk)
+{
+	if (gp_recall) gp_recall(vk);
+	else h_group_key(vk);
+	bc_log("recall and centre");
+}
+// Esc and 1-9 in a Modern battle; TRUE: taken (the game doesn't get it).
+static BOOL bc_key(WPARAM vk, BOOL repeat)
+{
+	if (!bc_input()) return FALSE;
+	if (vk == VK_ESCAPE) {   // with nothing selected: the game's battle menu
+		BYTE sel[0x51];
+		if (!bc_groups(sel)) return FALSE;
+		bc_deselect();
+		return TRUE;
+	}
+	if (vk < '1' || vk > '9' || BC_CTRL) return FALSE;   // (Ctrl+N: the game stores it, FUN_0043c885)
+	if (repeat) return TRUE;
+	int k = (int)vk - '1';
+	if (bc_shift()) { bc_store_add(k); g_bcLastKey = 0; return TRUE; }
+	DWORD now = GetTickCount();
+	BOOL twice = g_bcLastKey == (int)vk && now - g_bcLastKeyT < 500;
+	g_bcLastKey = twice ? 0 : (int)vk; g_bcLastKeyT = now;
+	if (twice) bc_centre((int)vk); else bc_recall(k);
+	return TRUE;
+}
+// FUN_0043c247(player, final, view col, row, x0, y0, x1, y1): the game's box selection (also a click: a box of
+// 16 pixels round it), live while the button is held (final 0) and when let go (1: then its regroup).
+typedef void (__cdecl *bc_box_t)(unsigned, int, int, int, int, int, int, int);
+static bc_box_t o_bc_box;
+static void __cdecl h_bc_box(unsigned player, int final, int vc, int vr, int x0, int y0, int x1, int y1)
+{
+	if (!bc_modern() || player != (unsigned)BC_PLAYER) { o_bc_box(player, final, vc, vr, x0, y0, x1, y1); return; }
+	int hov = BC_HOVER_SEL ? BC_HOVER_SEL : BC_HOVER;
+	BYTE box[0x51], out[0x51];
+	o_bc_box(player, 0, vc, vr, x0, y0, x1, y1);   // the game's: all off, the figures in the box on (no regroup)
+	bc_groups(box);
+	if (final && hov > 0 && hov < 0x51 && bc_own(hov) && bc_group_of(hov) && abs(x1 - x0) < 0x19 + 16 && abs(y1 - y0) < 0x19 + 16) {
+		memset(box, 0, sizeof box);   // a click: the group of the man under the cursor
+		box[bc_group_of(hov)] = 1;
+	}
+	bc_combine(g_bcPrev, box, bc_shift(), out);
+	bc_apply(out, FALSE);
+	if (final) { gp_select(player); bc_log("selection"); }
+}
+// FUN_0043c57d: a left click on the ground with something selected is the Classic move order; in Modern it deselects.
+typedef int (__cdecl *bc_int_t)(void);
+static bc_int_t o_click_order, o_right_click;
+static int __cdecl h_click_order(void)
+{
+	if (bc_modern() && BC_ON_FIELD && !BC_HOVER_SEL && !BC_HOVER && *(BYTE *)0x004e65d8 && BC_SEL_N && !*(int *)0x00553c6c) {
+		bc_deselect();
+		return 1;
+	}
+	return o_click_order();
+}
+// FUN_0043c2a9: the right button let go (Classic: deselect) and a left press on the side panel's list of the
+// selected men (takes one off: in Modern its whole group).
+static int __cdecl h_right_click(void)
+{
+	if (!bc_modern()) return o_right_click();
+	if (*(BYTE *)0x004e6900 && BC_ON_FIELD) { bc_command(); return 1; }
+	BOOL left = *(BYTE *)0x004e6900 == 0 && *(BYTE *)0x004eafb4;
+	int r = o_right_click();
+	int f = *(int *)0x0056d5d0;
+	if (r && left && f > 0 && f < 0x51 && bc_group_of(f)) {
+		BYTE sel[0x51];
+		bc_groups(sel);
+		sel[bc_group_of(f)] = 0;
+		bc_apply(sel, FALSE);
+		gp_select((unsigned)BC_PLAYER);
+		bc_log("panel: group off");
+	}
+	return r;
+}
+
 // FUN_00478987(player): a selection that isn't one whole group becomes a new group, whose record is
 // zeroed. Units that came from a group on Mop-Up keep it in their new group.
 // The selection also sets the selected group's re-form timer (+0x14) to 20 steps: that's how a box
@@ -13006,6 +13308,16 @@ static void __cdecl h_select(unsigned player)
 {
 	static short before[81], timer[0x51];
 	static BYTE hunt[81];
+	if (bc_modern() && player == (unsigned)BC_PLAYER) {   // Modern: whole groups; the game's own only for one of them
+		BYTE sel[0x51];
+		int n = bc_groups(sel);
+		bc_apply(sel, FALSE);
+		if (n != 1) {
+			bc_counts();
+			for (int g = 1; g < 0x51; g++) if (sel[g]) { BC_GROUP = g; break; }
+			return;
+		}
+	}
 	BOOL on = fix_on(g_fixMopUp), gr = fix_on(g_fixGroupMove);
 	if (on) for (int i = 1; i < 0x51; i++) {
 		before[i] = FIG(i)[0x2c] ? FIG_S(i, 0x178) : -1;
@@ -15250,6 +15562,18 @@ static void install_game_fixes(void)
 	g_bfSet[BF_ENGAGE] = g_fixEngage; g_bfOk[BF_ENGAGE] = g_fixEngage && g_dmapOn && meleeOk;
 	g_bfSet[BF_MOPUP] = g_fixMopUp; g_bfOk[BF_MOPUP] = !g_chaseHookFailed && g_dmapOn;
 	for (int f = 0; f < BF_COUNT; f++) g_bfOk[f] = g_bfOk[f] && figLoop; // (the choice is taken in battle_reset, from the battle loop's hook)
+	// Battle controls: 0 Classic (the game's own, nothing hooked), 1 Modern (bc_*: single player battles)
+	g_bcSet = GetPrivateProfileIntA("Game", "BattleControls", 0, g_iniPath) == 1;
+	if (g_bcSet) {
+		static const BYTE kBox[] = { 0x55, 0x8B, 0xEC, 0x53, 0x56, 0x57 };     // push ebp; mov ebp,esp; push ebx/esi/edi
+		static const BYTE kRight[] = { 0x55, 0x8B, 0xEC, 0x83, 0xEC, 0x18 };   // sub esp,18h
+		static const BYTE kSelect2[] = { 0x55, 0x8B, 0xEC, 0x83, 0xEC, 0x10 }; // sub esp,10h
+		g_bcOk = (o_select || hook_code((BYTE *)0x00478987, kSelect2, sizeof kSelect2, h_select, &o_select)) &&
+			hook_code((BYTE *)0x0043c247, kBox, sizeof kBox, h_bc_box, &o_bc_box) &&
+			hook_code((BYTE *)0x0043c57d, kBox, sizeof kBox, h_click_order, &o_click_order) &&
+			hook_code((BYTE *)0x0043c2a9, kRight, sizeof kRight, h_right_click, &o_right_click);
+	}
+	logf_("battle controls %s", !g_bcSet ? "Classic" : g_bcOk ? "Modern (single player battles)" : "Modern: hooks failed, Classic");
 	// Enemy tactics: its hooks go in whenever the battle loop's did, so the F10 choice works from the next
 	// battle; at Normal they only run the game's own functions.
 	static const BYTE kStrength[] = { 0x55, 0x8B, 0xEC, 0x83, 0xEC, 0x10 };   // push ebp; mov ebp,esp; sub esp,10h
