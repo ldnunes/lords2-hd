@@ -11203,8 +11203,9 @@ static int __cdecl h_logic_steps(void)
 // otherwise, or with the Windows DirectPlay or an older dplayx.dll, every player plays the original rules.
 // mp_rules_sync tells dplayx who we are; rule_on reads the game's rules. The battle fixes and Enemy tactics
 // (fix_on) keep state of their own that the sync check and the resync don't cover: single player only for now.
-enum { RU_RATION, RU_WHEAT, RU_CASTLECAP, RU_SIEGE, RU_COUNT };
-static const char *const kRuleName[RU_COUNT] = { "ration fix", "wheat fix", "castle cap fix", "siege garrison fix" };
+enum { RU_RATION, RU_WHEAT, RU_CASTLECAP, RU_SIEGE, RU_ORDERS, RU_COUNT };
+// (RU_ORDERS is no fix: it says every player runs this same DLL, so the new battle orders (B2) may be sent)
+static const char *const kRuleName[RU_COUNT] = { "ration fix", "wheat fix", "castle cap fix", "siege garrison fix", "new battle orders" };
 typedef int (WINAPI *RulesGetFn)(DWORD *);
 static RulesGetFn g_rulesGet;   // dplayx's LF_NetRulesGet (NULL: not our dplayx)
 static BOOL g_mpOffer = TRUE;   // [Game] HostOffersFixes: when hosting, offer the campaign fixes
@@ -12979,9 +12980,22 @@ static void __cdecl h_idle(void)
 // FUN_00479e90(group, x, y, target, fire, formation) carries out an order. Called from your move/attack
 // command (FUN_0043c634) or a multiplayer order message (FUN_00448137) with no formation change, it now
 // ends Mop-Up for that group first, so the group obeys. The computer's own calls are left alone.
+// The new battle orders (B2, ord_verb below) come in its last argument, from ORD_FIRST up: they are taken here and
+// never reach the game. Any other order ends a group's hold, attack-move and queue (ord_plain).
+#define ORD_FIRST 0x10
+static BOOL g_ordAny;
+static unsigned g_ordSince[0x51];
+static void ord_verb(int g, int x, int y, int verb);
+static void ord_plain(int g);
+static void ord_regrouped(const BYTE *countBefore);
 static void __cdecl h_order(int g, int x, int y, int target, int fire, int formation)
 {
 	DWORD ret = (DWORD)__builtin_return_address(0);
+	if (formation >= ORD_FIRST) { ord_verb(g, x, y, formation); return; }
+	if (g > 0 && g < 0x51) {
+		g_ordSince[g] = g_btick + 1;
+		if (g_ordAny) ord_plain(g);
+	}
 	if (fix_on(g_fixMopUp) && formation == 0 && g > 0 && g < 80 &&
 		((ret > 0x0043c634 && ret < 0x0043c77a) || (ret > 0x00448137 && ret < 0x00448300)) &&
 		*(BYTE *)(0x0056654a + g * 0x34)) {
@@ -13012,7 +13026,10 @@ static void __cdecl h_select(unsigned player)
 		hunt[i] = before[i] >= 0 ? (BYTE)group_hunting(before[i]) : 0;
 	}
 	if (gr) for (int g = 1; g < 0x51; g++) timer[g] = GRP_S(g, 0x14);
+	static BYTE count[0x51];
+	if (g_ordAny) for (int g = 1; g < 0x51; g++) count[g] = GRP_B(g, 0x02);
 	o_select(player);
+	if (g_ordAny) ord_regrouped(count);
 	if (gr) for (int g = 1; g < 0x51; g++)
 		if (GRP_S(g, 0x14) == 20 && timer[g] != 20 && GRP_B(g, 0x01)) {
 			g_grSelected[g] = 1;
@@ -14487,6 +14504,545 @@ static void __cdecl h_route_search(int mode, int sx, int sy, int dx, int dy)
 	}
 }
 
+// ---------------------------------------------------------------------------------------------
+// New battle orders (1.8.0 B2): stop, hold, attack-move, a queue of moves, and the archers' skirmish and hold fire.
+// The game's order function FUN_00479e90(group, x, y, target, fire, facing) takes its last argument as the group's
+// formation (facing - 1: 1 line, 2 column, from the H and V keys; 0 for a click and for every one of the computer's
+// orders). Multiplayer sends it as one byte of command 0x43 (writer FUN_00445063, reader FUN_004451cc, no check on
+// the receiving side) and every PC calls FUN_00479e90 with it at the same step (FUN_00448137). Values from
+// ORD_FIRST up, which the game never makes, are these orders: h_order takes them (ord_verb) and never passes them on,
+// so the game never sees a formation it doesn't know. Every PC runs the same code on the same order at the same
+// step, whatever controls its player chose, and nothing here reads a [Game] switch, fix_on or the battle log, so the
+// orders play the same on every PC of a multiplayer game. With no order of these sent there is no state (g_ordAny)
+// and nothing here runs: the battle plays exactly as before.
+// The byte: high nibble the order, low nibble its argument (0 unless said).
+#define ORD_FIRST    0x10
+#define ORD_STOP     0x10   // stand where it is (the game's own hold-position order, FUN_0048b386: an order to its centre)
+#define ORD_HOLD     0x20   // stand, and its men don't chase out of formation (archers still shoot)
+#define ORD_ATTACK   0x30   // walk to x,y and fight what it meets: melee charges, archers stop and shoot
+#define ORD_QUEUE    0x40   // a move to x,y after the ones it has (up to ORD_QMAX)
+#define ORD_QATTACK  0x50   // an attack-move to x,y after the ones it has
+#define ORD_SKIRMISH 0x60   // | 1 on, | 0 off: its archers step back from enemy melee coming at them
+#define ORD_HOLDFIRE 0x70   // | 1 hold fire (its archers don't shoot), | 0 fire at will (the default)
+#define ORD_QMAX 8
+#define AM_REACH 4    // attack-move, melee: an enemy unit this close to one of its units is charged (its group)
+#define AM_LEASH 8    // ... a chaser whose enemy gets further than this lets it go
+#define AM_QUIET 82   // ... archers walk on after this many steps (1 s) with no enemy in range
+#define SK_NEAR 3     // skirmish: enemy melee coming within this of an archer
+#define ORD_ARRIVE 22 // an order's re-form comes 20 steps after it (the group's +0x14 timer)
+enum { AM_NONE, AM_WALK, AM_FIGHT, AM_SHOOT };
+typedef struct { BYTE x, y, attack; } ord_wp;
+typedef struct {
+	BYTE hold, skirmish, holdFire;   // the modes
+	BYTE am, ax, ay;                 // an attack-move (AM_*) and where to
+	BYTE moving;                     // walking to a waypoint of its queue
+	BYTE qn;                         // waypoints waiting
+	ord_wp q[ORD_QMAX];
+	unsigned quiet;                  // attack-move archers: the last step with an enemy in range
+} ord_grp;
+static ord_grp g_ord[0x51];
+static unsigned g_ordSince[0x51];    // the step of the group's last order of any kind, + 1 (0: none this battle)
+static BOOL g_ordAny;                // some group has state here
+static BOOL g_ordOn;                 // the hooks the orders need went in
+#define OLOG(...) do { if (g_blog && g_battleLog >= 1) blog(__VA_ARGS__); } while (0)
+
+static BOOL ord_has(const ord_grp *o) { return o->hold || o->skirmish || o->holdFire || o->am || o->moving || o->qn; }
+static void ord_recount(void)
+{
+	g_ordAny = FALSE;
+	for (int g = 1; g < 0x51 && !g_ordAny; g++) g_ordAny = ord_has(&g_ord[g]);
+}
+static void ord_reset(void) { memset(g_ord, 0, sizeof g_ord); memset(g_ordSince, 0, sizeof g_ordSince); g_ordAny = FALSE; }
+static const char *ord_name(int verb)
+{
+	switch (verb & 0xf0) {
+	case ORD_STOP: return "stop"; case ORD_HOLD: return "hold"; case ORD_ATTACK: return "attack-move";
+	case ORD_QUEUE: return "queue move"; case ORD_QATTACK: return "queue attack-move";
+	case ORD_SKIRMISH: return verb & 1 ? "skirmish on" : "skirmish off";
+	case ORD_HOLDFIRE: return verb & 1 ? "hold fire" : "fire at will";
+	}
+	return "unknown";
+}
+// a live member of group g (not dying)
+static BOOL ord_member(int i, int g) { BYTE *f = FIG(i); return f[0x2c] && FIG_S(i, 0x178) == g && f[0x31] != 2; }
+// a live enemy unit of side (not dying, not a siege engine)
+static BOOL ord_enemy(int i, int side) { BYTE *f = FIG(i); return f[0x2c] && f[0x2c] != side && f[0x31] != 2 && f[0x12] < 7; }
+static BOOL ord_walks(const BYTE *f) { int s = f[0x31]; return s == 3 || s == 1 || s == 9 || s == 10 || s == 12; }
+static BOOL ord_walking(int g)
+{
+	for (int i = 1; i < 0x51; i++) if (ord_member(i, g) && ord_walks(FIG(i))) return TRUE;
+	return FALSE;
+}
+// Busy: walking, or ordered so lately that its units haven't set off yet.
+static BOOL ord_busy(int g) { return ord_walking(g) || (g_ordSince[g] && g_btick + 1 - g_ordSince[g] < ORD_ARRIVE); }
+// Arrived: its last order's re-form is done (+0x13 cleared) and no unit walks; or no unit walks long after it.
+static BOOL ord_arrived(int g)
+{
+	unsigned s = g_ordSince[g] ? g_btick + 1 - g_ordSince[g] : 1u << 30;
+	return !ord_walking(g) && ((s >= ORD_ARRIVE && !GRP_B(g, 0x13)) || s >= 400);
+}
+// A move of ours, as the game's own helpers order (FUN_0048b386 and the others): not through h_order, so it is never
+// taken for a new order of the player's.
+static void ord_move(int g, int x, int y)
+{
+	x = x < 1 ? 1 : x > 78 ? 78 : x; y = y < 1 ? 1 : y > 78 ? 78 : y;
+	GRP_B(g, 0x10) = 0; GRP_S(g, 0x22) = (short)x; GRP_S(g, 0x24) = (short)y;
+	g_ordSince[g] = g_btick + 1;
+	if (o_order) o_order(g, x, y, 0, 0, 0);
+}
+// FUN_0048b386 for group g: an order to its centre (+0x1e, +0x20: the group tick works it out every step).
+static void ord_stand(int g) { ord_move(g, GRP_S(g, 0x1e), GRP_S(g, 0x20)); }
+static void ord_start(int g, int x, int y, BOOL attack)
+{
+	ord_grp *o = &g_ord[g];
+	o->hold = 0; o->ax = (BYTE)(x < 1 ? 1 : x > 78 ? 78 : x); o->ay = (BYTE)(y < 1 ? 1 : y > 78 ? 78 : y);
+	o->am = attack ? AM_WALK : AM_NONE; o->moving = !attack;
+	GRP_B(g, 0x2a) = 0;   // a charge (the hunting flag) ends: the group obeys
+	ord_move(g, o->ax, o->ay);
+}
+
+// One order of ours for group g (from h_order: a click of the player's, a multiplayer message; or order_send).
+static void ord_verb(int g, int x, int y, int verb)
+{
+	int op = verb & 0xf0, arg = verb & 0x0f;
+	if (g < 1 || g > 0x50 || !GRP_B(g, 0x02)) { OLOG("order %s (0x%02x) for group %d: no such group, ignored", ord_name(verb), verb & 0xff, g); return; }
+	ord_grp *o = &g_ord[g];
+	BOOL bad = verb > 0xff || ((op == ORD_SKIRMISH || op == ORD_HOLDFIRE) ? arg > 1 : arg != 0);
+	switch (bad ? 0 : op) {
+	case ORD_STOP: case ORD_HOLD:
+		o->am = AM_NONE; o->moving = 0; o->qn = 0; o->hold = op == ORD_HOLD;
+		GRP_B(g, 0x2a) = 0;
+		ord_stand(g);
+		OLOG("order g%d (side %d): %s at %d,%d%s", g, GRP_B(g, 0x00), ord_name(verb), GRP_S(g, 0x22), GRP_S(g, 0x24),
+			op == ORD_HOLD ? " (stands, its men don't chase)" : "");
+		break;
+	case ORD_ATTACK:
+		o->qn = 0;
+		ord_start(g, x, y, TRUE);
+		OLOG("order g%d (side %d): attack-move to %d,%d", g, GRP_B(g, 0x00), o->ax, o->ay);
+		break;
+	case ORD_QUEUE: case ORD_QATTACK:
+		if (!o->am && !o->moving && !o->qn && !ord_busy(g)) {
+			ord_start(g, x, y, op == ORD_QATTACK);
+			OLOG("order g%d (side %d): %s to %d,%d, at once (it stands)", g, GRP_B(g, 0x00), ord_name(verb), o->ax, o->ay);
+		}
+		else if (o->qn < ORD_QMAX) {
+			ord_wp *w = &o->q[o->qn++];
+			w->x = (BYTE)(x < 1 ? 1 : x > 78 ? 78 : x); w->y = (BYTE)(y < 1 ? 1 : y > 78 ? 78 : y); w->attack = op == ORD_QATTACK;
+			OLOG("order g%d (side %d): %s to %d,%d, waypoint %d of %d", g, GRP_B(g, 0x00), ord_name(verb), w->x, w->y, o->qn, ORD_QMAX);
+		}
+		else OLOG("order g%d: %s to %d,%d dropped: its queue is full (%d)", g, ord_name(verb), x, y, ORD_QMAX);
+		break;
+	case ORD_SKIRMISH:
+		o->skirmish = (BYTE)arg;
+		OLOG("order g%d (side %d): %s", g, GRP_B(g, 0x00), ord_name(verb));
+		break;
+	case ORD_HOLDFIRE:
+		o->holdFire = (BYTE)arg;
+		OLOG("order g%d (side %d): %s", g, GRP_B(g, 0x00), ord_name(verb));
+		break;
+	default:
+		OLOG("order 0x%02x for group %d: not one this version knows, ignored", verb & 0xff, g);
+		break;
+	}
+	ord_recount();
+}
+
+// A plain order (the game's: a click, H / V, the computer's own) for a group with orders of ours: the group obeys it,
+// so its hold, attack-move and queue end. Skirmish and hold fire are modes: they stay.
+static void ord_plain(int g)
+{
+	ord_grp *o = &g_ord[g];
+	if (!o->hold && !o->am && !o->moving && !o->qn) return;
+	OLOG("order g%d: a plain order ends its%s%s%s%s", g, o->hold ? " hold" : "", o->am ? " attack-move" : "",
+		o->moving ? " queued move" : "", o->qn ? " queue" : "");
+	o->hold = 0; o->am = AM_NONE; o->moving = 0; o->qn = 0;
+	ord_recount();
+}
+// After a selection (FUN_00478987, h_select): a group that gained units is a new group (a partial or mixed selection
+// makes one, in a free slot): what an old group of that number had is forgotten.
+static void ord_regrouped(const BYTE *countBefore)
+{
+	for (int g = 1; g < 0x51; g++)
+		if (ord_has(&g_ord[g]) && GRP_B(g, 0x02) > countBefore[g]) {
+			OLOG("orders g%d: a new group (%d units, %d before), its orders are forgotten", g, GRP_B(g, 0x02), countBefore[g]);
+			memset(&g_ord[g], 0, sizeof g_ord[g]);
+		}
+	ord_recount();
+}
+
+// Hold: a unit of the group going after an enemy that isn't right beside it (state 8, the chase, or waiting on its
+// way to one) stands instead. Every way into the chase ends here: the game's after a fight (FUN_00483ce1 picks an
+// enemy within 5) or a kill (the melee handler FUN_004831d8), EngageFix's and Mop-Up's (single player). The chase
+// handler only runs on the next step, so the unit never takes a step. An archer on a fire order (state 17) stands
+// where it is and shoots (+0x1a4 = 1, as FUN_00484bf9 reads it) instead of walking up. A charge (Charge: every unit,
+// once; the group's hunting flag) ends the hold.
+static void ord_hold_step(int g)
+{
+	ord_grp *o = &g_ord[g];
+	if (GRP_B(g, 0x2a)) { o->hold = 0; OLOG("hold g%d ends: the group charges", g); return; }
+	for (int i = 1; i < 0x51; i++) {
+		if (!ord_member(i, g)) continue;
+		BYTE *f = FIG(i);
+		if (f[0x31] == 8 || (f[0x31] == 1 && f[0x2f] == 8)) {
+			int t = f[0x174];
+			int d = t >= 1 && t <= 0x50 && FIG(t)[0x2c] ? cheb(FIG_S(i, 0x20), FIG_S(i, 0x22), FIG_S(t, 0x20), FIG_S(t, 0x22)) : 99;
+			if (d <= 1) continue;   // right beside it: that is a fight, not a chase
+			OLOG("hold g%d: fig %d stays at %d,%d (was going for enemy %d, %d cells)", g, i, FIG_S(i, 0x20), FIG_S(i, 0x22), t, d == 99 ? -1 : d);
+			f[0x31] = 5; f[0x2f] = 0; f[0x30] = 0; f[0x174] = 0; f[0x164] = 0;
+		}
+		else if (f[0x31] == 17) FIG_S(i, 0x1a4) = 1;
+	}
+}
+
+// Hold fire: the shot (FUN_00483337, from the archers' idle and shooting states) counts +0x180 up each step and
+// picks its target at reload - 10, shoots past the reload (+0x16b); held at 0 it never does. An archer on a fire
+// order (state 17) stands down. Melee is fought as before. Every second the log says how many held a shot.
+static void ord_holdfire_step(int g)
+{
+	int members = 0, inRange = 0;
+	for (int i = 1; i < 0x51; i++) {
+		if (!ord_member(i, g) || !FIG(i)[0x16a]) continue;
+		BYTE *f = FIG(i);
+		FIG_S(i, 0x180) = 0;
+		if (f[0x31] == 17) { f[0x31] = 5; f[0x174] = 0; f[0x164] = 0; }
+		else if (f[0x31] == 5) f[0x174] = 0;
+		members++;
+		if (g_blog && g_btick % 82 == 0) {
+			int r = FIG_S(i, 0x170) / 8;
+			for (int e = 1; e < 0x51; e++)
+				if (ord_enemy(e, f[0x2c]) && cheb(FIG_S(i, 0x20), FIG_S(i, 0x22), FIG_S(e, 0x20), FIG_S(e, 0x22)) <= r) { inRange++; break; }
+		}
+	}
+	if (g_btick % 82 == 0) OLOG("hold fire g%d: %d archers hold their shots, %d with an enemy in range", g, members, inRange);
+}
+
+// Skirmish: EngageFix's step back (archer_step_away, single player only there) for the group's archers, in every
+// game: an archer standing or shooting (states 5, 17) with an enemy foot soldier or knight coming at it (walking or
+// chasing) within SK_NEAR cells that can walk up to it soon (not behind stakes, a hedge or water) steps about 3 cells
+// straight away, where there is a free cell it can reach; it looks again 3 s later (1 s when there was no room).
+// Its leash is counted from where it stands each time, so a skirmisher keeps giving ground.
+static void ord_skirmish_step(int g)
+{
+	for (int i = 1; i < 0x51; i++) {
+		if (!ord_member(i, g)) continue;
+		BYTE *f = FIG(i);
+		if (!f[0x16a] || f[0x12] >= 7 || (f[0x31] != 5 && f[0x31] != 17) || g_btick < g_aNext[i] || (unsigned)(i + g_btick) % 4) continue;
+		int x = FIG_S(i, 0x20), y = FIG_S(i, 0x22);
+		if (x < 0 || x > 79 || y < 0 || y > 79 || BCELL(x, y)[4] != 0) continue;   // on a wall: stays
+		int threat = 0, td = 99;
+		for (int e = 1; e < 0x51; e++) {
+			BYTE *t = FIG(e);
+			if (!ord_enemy(e, f[0x2c]) || t[0x16a]) continue;
+			if (t[0x31] != 3 && t[0x31] != 8 && !(t[0x31] == 1 && (t[0x2f] == 3 || t[0x2f] == 8))) continue;   // coming at it
+			int d = cheb(x, y, FIG_S(e, 0x20), FIG_S(e, 0x22));
+			if (d >= 1 && d <= SK_NEAR && d < td && can_reach_soon(e, i)) { td = d; threat = e; }
+		}
+		if (!threat) continue;
+		g_eAnchorX[i] = (short)x; g_eAnchorY[i] = (short)y; g_eAnchorOk[i] = 1;
+		g_eGroupX[i] = GRP_S(g, 0x22); g_eGroupY[i] = GRP_S(g, 0x24);
+		char why[40];
+		snprintf(why, sizeof why, ", skirmish g%d", g);
+		if (!archer_step_away(i, threat, why)) {
+			g_aNext[i] = g_btick + 82;
+			OLOG("skirmish g%d: fig %d has no room behind it (enemy %d at %d cells), stands", g, i, threat, td);
+		}
+	}
+}
+
+// The nearest enemy unit to any member of group g within reach (0: none); its distance in *dist.
+static int ord_enemy_near(int g, int reach, int *dist)
+{
+	int side = GRP_B(g, 0x00), best = 0, bd = reach + 1;
+	for (int i = 1; i < 0x51; i++) {
+		if (!ord_member(i, g)) continue;
+		int x = FIG_S(i, 0x20), y = FIG_S(i, 0x22);
+		for (int e = 1; e < 0x51; e++) {
+			if (!ord_enemy(e, side)) continue;
+			int d = cheb(x, y, FIG_S(e, 0x20), FIG_S(e, 0x22));
+			if (d < bd) { bd = d; best = e; }
+		}
+	}
+	if (dist) *dist = bd;
+	return best;
+}
+
+// Attack-move, checked every 8 steps.
+//   Archers (kind 1): walking, once at least half of them have an enemy within their range, they stop where they
+//   stand (idle archers shoot the nearest enemy in range by themselves, FUN_00483337); with no enemy in range for
+//   AM_QUIET steps they walk on.
+//   Melee: an enemy unit within AM_REACH of one of its units: the group charges that unit's group, each unit at its
+//   nearest man of it (the chase, state 8, as the game's charge FUN_0048c8af sets it, but with no hunting flag, so
+//   it doesn't go on to the rest of the field). Its destination is set to where it stands, so a re-form doesn't
+//   march it off mid-fight. A chaser whose enemy gets further than AM_LEASH lets it go. With nobody fighting or
+//   chasing and no enemy in reach it walks on.
+//   It ends when the group arrives.
+static void ord_attack_step(int g)
+{
+	ord_grp *o = &g_ord[g];
+	if ((unsigned)(g + g_btick) % 8) return;
+	int side = GRP_B(g, 0x00);
+	if (GRP_B(g, 0x08) == 1) {
+		int members = 0, inRange = 0;
+		for (int i = 1; i < 0x51; i++) {
+			if (!ord_member(i, g) || !FIG(i)[0x16a]) continue;
+			members++;
+			int r = FIG_S(i, 0x170) / 8, x = FIG_S(i, 0x20), y = FIG_S(i, 0x22);
+			for (int e = 1; e < 0x51; e++)
+				if (ord_enemy(e, side) && cheb(x, y, FIG_S(e, 0x20), FIG_S(e, 0x22)) <= r) { inRange++; break; }
+		}
+		if (o->am == AM_WALK) {
+			if (inRange && inRange * 2 >= members) {
+				int n = 0;
+				for (int i = 1; i < 0x51; i++) {
+					BYTE *f = FIG(i);
+					if (!ord_member(i, g) || !ord_walks(f)) continue;
+					f[0x31] = 5; f[0x2f] = 0; f[0x30] = 0; f[0x164] = 0;
+					FIG_S(i, 0x24) = FIG_S(i, 0x20); FIG_S(i, 0x26) = FIG_S(i, 0x22);
+					n++;
+				}
+				GRP_S(g, 0x22) = GRP_S(g, 0x1e); GRP_S(g, 0x24) = GRP_S(g, 0x20);   // (a re-form keeps them here)
+				o->am = AM_SHOOT; o->quiet = g_btick;
+				OLOG("attack-move g%d: archers stop to shoot at %d,%d (%d of %d with an enemy in range, %d were walking)", g,
+					GRP_S(g, 0x1e), GRP_S(g, 0x20), inRange, members, n);
+			}
+			else if (ord_arrived(g)) { o->am = AM_NONE; OLOG("attack-move g%d: arrived at %d,%d", g, o->ax, o->ay); }
+		}
+		else if (o->am == AM_SHOOT) {
+			if (inRange) o->quiet = g_btick;
+			else if (g_btick - o->quiet >= AM_QUIET) {
+				o->am = AM_WALK;
+				ord_move(g, o->ax, o->ay);
+				OLOG("attack-move g%d: no enemy in range, archers walk on to %d,%d", g, o->ax, o->ay);
+			}
+		}
+		return;
+	}
+	int busy = 0;
+	for (int i = 1; i < 0x51; i++) {
+		if (!ord_member(i, g)) continue;
+		BYTE *f = FIG(i);
+		BOOL chasing = f[0x31] == 8 || (f[0x31] == 1 && f[0x2f] == 8);
+		if (chasing) {
+			int t = f[0x174];
+			if (t >= 1 && t <= 0x50 && FIG(t)[0x2c] && cheb(FIG_S(i, 0x20), FIG_S(i, 0x22), FIG_S(t, 0x20), FIG_S(t, 0x22)) > AM_LEASH) {
+				OLOG("attack-move g%d: fig %d lets enemy %d go (further than %d)", g, i, t, AM_LEASH);
+				f[0x31] = 5; f[0x2f] = 0; f[0x30] = 0; f[0x174] = 0; f[0x164] = 0;
+				continue;
+			}
+		}
+		if (chasing || f[0x31] == 4 || f[0x31] == 7) busy++;
+	}
+	int d, e = ord_enemy_near(g, AM_REACH, &d);
+	if (e && (o->am == AM_WALK || !busy)) {
+		int tg = FIG_S(e, 0x178), n = 0;
+		for (int i = 1; i < 0x51; i++) {
+			BYTE *f = FIG(i);
+			if (!ord_member(i, g) || f[0x31] == 4 || f[0x31] == 7 || f[0x12] >= 7) continue;
+			int best = 0, bd = 999, x = FIG_S(i, 0x20), y = FIG_S(i, 0x22);
+			for (int k = 1; k < 0x51; k++)
+				if (ord_enemy(k, side) && FIG_S(k, 0x178) == tg) {
+					int dk = cheb(x, y, FIG_S(k, 0x20), FIG_S(k, 0x22));
+					if (dk < bd) { bd = dk; best = k; }
+				}
+			if (!best) continue;
+			f[0x174] = (BYTE)best; f[0x31] = 8; f[0x2f] = 0; f[0x30] = 0; f[0x164] = 0; f[0x176] = 0;
+			n++;
+		}
+		GRP_S(g, 0x22) = GRP_S(g, 0x1e); GRP_S(g, 0x24) = GRP_S(g, 0x20); GRP_S(g, 0x14) = 500;
+		OLOG("attack-move g%d: charges g%d (enemy fig %d %d cells away, %d units go)", g, tg, e, d, n);
+		o->am = AM_FIGHT;
+	}
+	else if (o->am == AM_FIGHT && !busy) {
+		o->am = AM_WALK;
+		ord_move(g, o->ax, o->ay);
+		OLOG("attack-move g%d: the fight is over, on to %d,%d", g, o->ax, o->ay);
+	}
+	else if (o->am == AM_WALK && ord_arrived(g)) { o->am = AM_NONE; OLOG("attack-move g%d: arrived at %d,%d", g, o->ax, o->ay); }
+}
+
+// Each logic step, before the units' own (h_fig_loop).
+static void ord_step(void)
+{
+	if (!g_ordAny) return;
+	for (int g = 1; g < 0x51; g++) {
+		ord_grp *o = &g_ord[g];
+		if (!ord_has(o)) continue;
+		if (!GRP_B(g, 0x02)) { OLOG("orders g%d: the group is gone", g); memset(o, 0, sizeof *o); continue; }
+		if (o->hold) ord_hold_step(g);
+		if (o->holdFire) ord_holdfire_step(g);
+		if (o->skirmish) ord_skirmish_step(g);
+		if (o->am) ord_attack_step(g);
+		if (o->moving && ord_arrived(g)) { o->moving = 0; OLOG("queue g%d: arrived at %d,%d", g, o->ax, o->ay); }
+		if (!o->am && !o->moving && o->qn && ord_arrived(g)) {
+			ord_wp w = o->q[0];
+			memmove(o->q, o->q + 1, (size_t)(--o->qn) * sizeof o->q[0]);
+			ord_start(g, w.x, w.y, w.attack);
+			OLOG("queue g%d: next, %s to %d,%d (%d more)", g, w.attack ? "attack-move" : "move", w.x, w.y, o->qn);
+		}
+	}
+	ord_recount();
+}
+
+// ---- for B1 (Modern controls) and the tests: the orders, sent the way the game sends yours ----
+// order_send(g, x, y, verb): verb is one of the ORD_* bytes, or 0-2 for a plain move (a click, H, V).
+//   Single player: carried out at once (also while paused).
+//   Multiplayer: as command 0x43, once (our dplayx is TCP: the game's three sends with Sleep(30) aren't needed), so
+//   every PC carries it out at the same step, the sender too (the message's journal entry, action 0x22). The message
+//   carries the player's selection, not a group: for the time of the send the selection is made exactly group g's
+//   units (a selection of one whole group keeps that group, FUN_00478987), then put back. An order of ours is sent
+//   only when every PC in the game runs this same ddraw.dll (RU_ORDERS, the host's rules check of the DLLs' CRCs):
+//   a PC with an older patch would take the byte for a formation. FALSE when not sent.
+// Not tested in a real multiplayer game yet (M7).
+typedef void (__cdecl *ord_net_t)(int, int);
+typedef void (__cdecl *ord_mask_t)(unsigned);
+static ord_net_t g_ordNetSend = (ord_net_t)0x0043eda0;    // FUN_0043eda0(type, to): the game's message sender
+static ord_mask_t g_ordMask = (ord_mask_t)0x00479276;     // FUN_00479276(player): the selection mask from the units
+static BOOL rule_on(int r, BOOL local);
+#define ORD_API static __attribute__((unused))   // (for B1: not called yet)
+static BOOL order_send(int g, int x, int y, int verb)
+{
+	if (!g_ordOn || g < 1 || g > 0x50 || verb < 0 || verb > 0xff || (verb > 2 && verb < ORD_FIRST)) return FALSE;
+	if (!*(int *)0x00553030) {
+		if (verb >= ORD_FIRST) ord_verb(g, x, y, verb);
+		else ((order_t)0x00479e90)(g, x, y, 0, 0, verb);   // (through h_order, as a click)
+		return TRUE;
+	}
+	if (verb >= ORD_FIRST && !rule_on(RU_ORDERS, FALSE)) return FALSE;
+	unsigned player = *(unsigned *)0x0057c8cc;
+	if (player > 255) return FALSE;
+	BYTE keep[0x51];
+	for (int i = 1; i < 0x51; i++) {
+		BYTE *f = FIG(i);
+		keep[i] = f[0x09];
+		if (f[0x2c] && FIG_S(i, 0x178) == g && f[0x31] != 2) f[0x09] = (BYTE)player;
+		else if (f[0x09] == player) f[0x09] = 0;
+	}
+	int sx = *(int *)0x00553f14, sy = *(int *)0x00553f18, st = *(int *)0x005533b8, sf = *(int *)0x0053e874;
+	*(int *)0x00553f14 = x; *(int *)0x00553f18 = y; *(int *)0x005533b8 = 0; *(int *)0x0053e874 = 0;
+	*(int *)0x0059154c = verb;
+	short *num = (short *)0x00553100 + player;
+	(*num)++;
+	*(int *)0x00591550 = *num;
+	*(BYTE *)0x00591554 = 0;
+	g_ordNetSend(0x43, 0);
+	*(int *)0x00553f14 = sx; *(int *)0x00553f18 = sy; *(int *)0x005533b8 = st; *(int *)0x0053e874 = sf;
+	for (int i = 1; i < 0x51; i++) FIG(i)[0x09] = keep[i];
+	g_ordMask(player);   // (the selection mask as it was)
+	OLOG("order %s for g%d to %d,%d sent (multiplayer, order number %d)", ord_name(verb), g, x, y, *num);
+	return TRUE;
+}
+ORD_API BOOL order_stop(int g) { return order_send(g, GRP_S(g, 0x1e), GRP_S(g, 0x20), ORD_STOP); }
+ORD_API BOOL order_hold(int g) { return order_send(g, GRP_S(g, 0x1e), GRP_S(g, 0x20), ORD_HOLD); }
+ORD_API BOOL order_attack_move(int g, int x, int y) { return order_send(g, x, y, ORD_ATTACK); }
+ORD_API BOOL order_queue_add(int g, int x, int y) { return order_send(g, x, y, ORD_QUEUE); }
+ORD_API BOOL order_queue_attack(int g, int x, int y) { return order_send(g, x, y, ORD_QATTACK); }
+ORD_API BOOL order_skirmish(int g, BOOL on) { return order_send(g, GRP_S(g, 0x1e), GRP_S(g, 0x20), ORD_SKIRMISH | (on ? 1 : 0)); }
+ORD_API BOOL order_hold_fire(int g, BOOL on) { return order_send(g, GRP_S(g, 0x1e), GRP_S(g, 0x20), ORD_HOLDFIRE | (on ? 1 : 0)); }
+// What a group is doing, for B1's marks and lists.
+ORD_API BOOL order_holding(int g) { return g >= 1 && g < 0x51 && g_ord[g].hold; }
+ORD_API BOOL order_skirmishing(int g) { return g >= 1 && g < 0x51 && g_ord[g].skirmish; }
+ORD_API BOOL order_holding_fire(int g) { return g >= 1 && g < 0x51 && g_ord[g].holdFire; }
+ORD_API int order_queued(int g, int *xs, int *ys)   // waypoints waiting (and where, when xs/ys are given)
+{
+	if (g < 1 || g > 0x50) return 0;
+	for (int k = 0; xs && ys && k < g_ord[g].qn; k++) { xs[k] = g_ord[g].q[k].x; ys[k] = g_ord[g].q[k].y; }
+	return g_ord[g].qn;
+}
+ORD_API BOOL order_attacking(int g, int *x, int *y)   // on an attack-move (and to where)
+{
+	if (g < 1 || g > 0x50 || !g_ord[g].am) return FALSE;
+	if (x) *x = g_ord[g].ax;
+	if (y) *y = g_ord[g].ay;
+	return TRUE;
+}
+
+// [Debug] TestOrder: orders given at set steps of every battle, for test runs (tests\ai_battles.ps1 -Ini) without
+// B1's input. Items apart by spaces or ';': verb[:who][:x,y[+x,y...]][@step]
+//   verb  stop hold attack queue qattack skirmish unskirmish holdfire fireatwill move (a plain move, as a click)
+//   who   all (the default: your groups), archers, melee (yours), enemy (the computer's), or a group number
+//   x,y   where (attack, queue, qattack, move); queue/qattack take several, each a waypoint
+//   step  the battle step (default 1; 82 a second)
+// e.g. TestOrder=hold:melee skirmish:archers attack:archers:40,60@200 queue:melee:30,30+50,30+50,50
+#define ORD_TESTS 16
+typedef struct { int verb, who, n; BYTE x[ORD_QMAX], y[ORD_QMAX]; unsigned step; } ord_test_t;
+static ord_test_t g_ordTest[ORD_TESTS];
+static int g_ordTestN;
+enum { OT_YOURS = -1, OT_ARCHERS = -2, OT_MELEE = -3, OT_ENEMY = -4 };
+static BOOL ord_test_parse(const char *s)
+{
+	static const struct { const char *name; int verb; } kVerb[] = {
+		{ "stop", ORD_STOP }, { "hold", ORD_HOLD }, { "attack", ORD_ATTACK }, { "queue", ORD_QUEUE }, { "qattack", ORD_QATTACK },
+		{ "skirmish", ORD_SKIRMISH | 1 }, { "unskirmish", ORD_SKIRMISH }, { "holdfire", ORD_HOLDFIRE | 1 },
+		{ "fireatwill", ORD_HOLDFIRE }, { "move", 0 } };
+	g_ordTestN = 0;
+	BOOL ok = TRUE;
+	while (*s) {
+		while (*s == ' ' || *s == ';' || *s == '\t') s++;
+		if (!*s) break;
+		char item[128];
+		int k = 0;
+		while (*s && *s != ' ' && *s != ';' && *s != '\t' && k < (int)sizeof item - 1) item[k++] = *s++;
+		item[k] = 0;
+		ord_test_t t = { 0 };
+		t.who = OT_YOURS; t.step = 1;
+		char *at = strchr(item, '@');
+		if (at) { *at = 0; t.step = (unsigned)atoi(at + 1); }
+		char *who = strchr(item, ':'), *xy = NULL;
+		if (who) { *who++ = 0; xy = strchr(who, ':'); if (xy) *xy++ = 0; }
+		int v = -1;
+		for (int i = 0; i < (int)(sizeof kVerb / sizeof kVerb[0]); i++) if (!lstrcmpiA(item, kVerb[i].name)) v = kVerb[i].verb;
+		if (who && *who) {
+			if (!lstrcmpiA(who, "all")) t.who = OT_YOURS;
+			else if (!lstrcmpiA(who, "archers")) t.who = OT_ARCHERS;
+			else if (!lstrcmpiA(who, "melee")) t.who = OT_MELEE;
+			else if (!lstrcmpiA(who, "enemy")) t.who = OT_ENEMY;
+			else if (atoi(who) >= 1 && atoi(who) <= 0x50) t.who = atoi(who);
+			else v = -1;
+		}
+		for (char *p = xy; p && *p && t.n < ORD_QMAX;) {
+			int x = atoi(p);
+			char *c = strchr(p, ',');
+			if (!c) { v = -1; break; }
+			t.x[t.n] = (BYTE)(x < 1 ? 1 : x > 78 ? 78 : x);
+			int y = atoi(c + 1);
+			t.y[t.n++] = (BYTE)(y < 1 ? 1 : y > 78 ? 78 : y);
+			p = strchr(c, '+');
+			if (p) p++;
+		}
+		BOOL needXy = v == ORD_ATTACK || v == ORD_QUEUE || v == ORD_QATTACK || v == 0;
+		if (v < 0 || (needXy && !t.n) || g_ordTestN >= ORD_TESTS) { ok = FALSE; logf_("TestOrder: can't read '%s'", item); continue; }
+		if (!needXy) t.n = 0;
+		t.verb = v;
+		g_ordTest[g_ordTestN++] = t;
+	}
+	return ok;
+}
+static BOOL ord_test_who(int g, int who)
+{
+	if (!GRP_B(g, 0x02)) return FALSE;
+	if (who > 0) return g == who;
+	if (who == OT_ENEMY) return !GRP_B(g, 0x01);
+	if (!GRP_B(g, 0x01)) return FALSE;
+	return who == OT_YOURS || (who == OT_ARCHERS ? GRP_B(g, 0x08) == 1 : GRP_B(g, 0x08) >= 2 && GRP_B(g, 0x08) <= 4);
+}
+static void ord_test_step(void)
+{
+	for (int k = 0; k < g_ordTestN; k++) {
+		const ord_test_t *t = &g_ordTest[k];
+		if (t->step != g_btick) continue;
+		for (int g = 1; g < 0x51; g++) {
+			if (!ord_test_who(g, t->who)) continue;
+			int n = t->n ? t->n : 1;
+			for (int w = 0; w < n; w++) {
+				int x = t->n ? t->x[w] : GRP_S(g, 0x1e), y = t->n ? t->y[w] : GRP_S(g, 0x20);
+				if (g_blog) blog("TEST: order %s for group %d (%d,%d)", t->verb ? ord_name(t->verb) : "move", g, x, y);
+				order_send(g, x, y, t->verb);
+			}
+		}
+	}
+}
+
 static void battle_reset(void)
 {
 	g_btick = 0;
@@ -14515,6 +15071,7 @@ static void battle_reset(void)
 	memset(g_jStillSince, 0, sizeof g_jStillSince); memset(g_jGaveWay, 0, sizeof g_jGaveWay);
 	memset(g_cSince, 0, sizeof g_cSince); memset(g_cAvoidUntil, 0, sizeof g_cAvoidUntil);
 	memset(g_cBest, 0, sizeof g_cBest); memset(g_cTarget, 0, sizeof g_cTarget); memset(g_cAvoid, 0, sizeof g_cAvoid);
+	ord_reset();
 }
 
 static void __cdecl h_fig_loop(void)
@@ -14543,6 +15100,8 @@ static void __cdecl h_fig_loop(void)
 	LARGE_INTEGER c0, c1;
 	QueryPerformanceCounter(&c0);
 	g_dmFullThisStep = 0;
+	if (g_ordTestN) ord_test_step();
+	ord_step();
 	if (fix_on(g_fixGroupMove)) gr_step();
 	fire_step();
 	ai_assault_step();
@@ -14979,9 +15538,10 @@ static void mp_rules_sync(void)
 	}
 	if (set) {
 		DWORD can = (g_rationHooked ? 1u << RU_RATION : 0) | (g_canWheat ? 1u << RU_WHEAT : 0) |
-			(g_canCastleCap ? 1u << RU_CASTLECAP : 0) | (g_canSiege ? 1u << RU_SIEGE : 0);
+			(g_canCastleCap ? 1u << RU_CASTLECAP : 0) | (g_canSiege ? 1u << RU_SIEGE : 0) | (g_ordOn ? 1u << RU_ORDERS : 0);
 		DWORD want = !g_mpOffer ? 0 : ((g_jenMods && g_fixRation) ? 1u << RU_RATION : 0) | (g_fixWheat ? 1u << RU_WHEAT : 0) |
 			(g_fixCastleCap ? 1u << RU_CASTLECAP : 0) | (g_fixSiegeGarrison ? 1u << RU_SIEGE : 0);
+		want |= g_ordOn ? 1u << RU_ORDERS : 0;   // (whatever the host offers: it only says the DLLs match)
 		if (can != lastCan || want != lastWant) set(id, can, want), lastCan = can, lastWant = want;
 	}
 	// in a multiplayer session (the lobby included, so they may change until the game starts): what it runs, each time
@@ -15183,11 +15743,10 @@ static void install_game_fixes(void)
 	g_aiLevelSet = GetPrivateProfileIntA("Game", "BattleAI", 0, g_iniPath);
 	if (g_aiLevelSet < 0 || g_aiLevelSet >= AI_LEVELS) g_aiLevelSet = 0;
 	g_aiParts = GetPrivateProfileIntA("Debug", "AiParts", AI_ALL, g_iniPath);
-	BOOL figLoop = FALSE;
-	if (g_battleLog || g_fixJitter || g_fixMopUp || g_fixEngage || g_fixGroupMove || g_fixAStar || g_aiLevelSet) {
-		static const BYTE kFigLoop[] = { 0x55, 0x8B, 0xEC, 0x83, 0xEC, 0x04 };  // push ebp; mov ebp,esp; sub esp,4
-		figLoop = hook_code((BYTE *)0x004822ed, kFigLoop, sizeof kFigLoop, h_fig_loop, &o_fig_loop);
-	}
+	// (the battle loop's hook goes in whatever the settings: the new battle orders need it, and in a multiplayer game
+	// every PC must run them alike)
+	static const BYTE kFigLoop[] = { 0x55, 0x8B, 0xEC, 0x83, 0xEC, 0x04 };  // push ebp; mov ebp,esp; sub esp,4
+	BOOL figLoop = hook_code((BYTE *)0x004822ed, kFigLoop, sizeof kFigLoop, h_fig_loop, &o_fig_loop);
 	if (g_battleLog) {
 		static const BYTE kSearch[] = { 0x55, 0x8B, 0xEC, 0x83, 0xEC, 0x1C };   // push ebp; mov ebp,esp; sub esp,1Ch
 		if (figLoop) hook_code((BYTE *)0x004710f2, kSearch, sizeof kSearch, h_path_search, &o_path_search);
@@ -15242,6 +15801,21 @@ static void install_game_fixes(void)
 			static const BYTE kPick[] = { 0x55, 0x8B, 0xEC, 0x83, 0xEC, 0x10 };   // push ebp; mov ebp,esp; sub esp,10h
 			logf_("archers backing up a fight %s", hook_code((BYTE *)0x004956cc, kPick, sizeof kPick, h_pick, &o_pick) ? "on" : "failed");
 		}
+	}
+	// The new battle orders (B2): the order hook (it takes them) and the selection hook (a regroup forgets a group's
+	// orders), whatever the settings, as every PC of a multiplayer game must run them alike; already in when Mop-Up or
+	// engaging put them in above.
+	{
+		static const BYTE kOrder[] = { 0x55, 0x8B, 0xEC, 0x83, 0xEC, 0x24 };   // sub esp,24h
+		static const BYTE kSelect[] = { 0x55, 0x8B, 0xEC, 0x83, 0xEC, 0x10 };  // sub esp,10h
+		BOOL order = o_order || hook_code((BYTE *)0x00479e90, kOrder, sizeof kOrder, h_order, &o_order);
+		BOOL select = o_select || hook_code((BYTE *)0x00478987, kSelect, sizeof kSelect, h_select, &o_select);
+		g_ordOn = figLoop && order && select;
+		logf_("new battle orders %s", g_ordOn ? "on" : "failed");
+		char spec[512];
+		GetPrivateProfileStringA("Debug", "TestOrder", "", spec, sizeof spec, g_iniPath);
+		g_ordTestN = 0;
+		if (spec[0] && g_ordOn) { ord_test_parse(spec); logf_("TestOrder: %d order(s) at each battle: %s", g_ordTestN, spec); }
 	}
 	// (F10, Battles) each fix's choice as read, and whether it can be switched on without a restart: only
 	// when every hook it needs went in (Mop-Up: the chase handler, always tried, and the walking-distance
@@ -15355,7 +15929,7 @@ static void install(void)
 	if (o_load_file && redirect(LOAD_FILE, sizeof kLoadPrologue, h_load_file)) logf_("file loader hooked");
 }
 
-// A wide path in the ANSI code page, only if every letter has its own byte (no "?", no best fit: "Ł" as
+// A wide path in the ANSI code page, only if every letter has its own byte (no "?", no best fit: "Å" as
 // "L" names another folder).
 static BOOL ansi_exact(const WCHAR *w, char *out, int size)
 {

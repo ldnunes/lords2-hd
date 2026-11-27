@@ -30,6 +30,9 @@ tests\run.ps1 -GameExe "D:\L2HD-test\Lords of the Realm II\Lords2.exe" -Integrat
   defender's late attack) runs only those rules.
   - `-Roles cpuatt,cpudef`: the computer attacks (you defend, the screen's default) or defends; `-Players
     stand,charge`: you stand, or Mop-Up at the start; maps include the sieges `palisade`, `acre` and `keep`.
+  - `-Ini 'Debug.TestOrder=hold:melee attack:archers:50,55@200'`: the new battle orders (B2) at set battle steps
+    (verb[:who][:x,y[+x,y...]][@step]; verbs stop, hold, attack, queue, qattack, skirmish, unskirmish, holdfire,
+    fireatwill, move; who all, archers, melee, enemy or a group number); the battle log shows each order at work.
   - Battles end at a wall-clock cut, so under load they reach different battle seconds: `-Logs <saved logs>
     -AtSec 150` summarises saved battle logs at one battle second, playing nothing. Compare two runs of the same
     battle second by second over the seconds both have, not by their last hash.
@@ -44,6 +47,7 @@ Set `L2HD_TOOLS` to the tools folder if llvm-mingw is not on PATH (as for `hd\bu
 | `t_core.c` | the memory guard, the art pack, the upscalers, HD video frames, WAV files and the music cut, CRC-32 |
 | `t_battle.c` | walking distances, Mop-Up, engagement, archers, group routes, the jitter fixes, reading the field's crossings, the battle minimap, the F10 Battles switches |
 | `t_ai.c` | the battle log's computer AI lines (each group's decisions, the archers' cover count); enemy tactics on Hard: the steady mode, the archers, soldiers helping attacked archers, the melee advancing smoothly and charging together, the crossing assault (parking, the archers' place, the storm, waiting at a jam), soldiers stepping out of burning oil (sieges too); on Legendary: the unit counters, target picks, advancing under fire, regrouping, the archers' target |
+| `t_orders.c` | the new battle orders in the order's facing byte: never passed to the game as a formation, stop, hold (no chasing), attack-move (melee charges what it meets, archers stop to shoot), the queue, skirmish, hold fire, a plain order ending them, the multiplayer send (only when every PC runs this DLL), `[Debug] TestOrder`, and nothing changed without them |
 | `t_campaign.c` | the wheat, castle cap and besieged castle fixes |
 | `t_settings.c` | the code's defaults and the shipped ini; F10 changes saved and read back; the README's F10 table |
 | `t_input.c` | the scroll keys (WASD, arrow keys), A in battles, frame copy numbering, the half-drawn guard, moved windows, the battle wheel zoom, the county map zoom-out (the wheel, its switch, clicks on the zoomed-out map, an army selected on it) |
