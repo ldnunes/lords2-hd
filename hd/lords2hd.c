@@ -14366,10 +14366,132 @@ static void pathcounters_log(void)
 	blog("path counters fix %s: slow cells %d, in rows 51-79 %d", fix_on(g_fixPathCounters) ? "on" : "off", all, low);
 }
 
+// ---------------------------------------------------------------------------------------------
+// A* routes ([Game] PathAStar=1, the default; single player only). A blocked unit asks FUN_0047095e(0, from,
+// to) for a way round. That first tries an edge walk (FUN_004710f2: greedy, follows the obstacle's edge,
+// gives up after 80 steps) and, if it fails, floods the whole field breadth-first, with slow cells held back
+// by the counters the B5 bug spoils, never improving a cell once reached (B36) and with a queue that wraps at
+// 6400 (B37). Both fill the distance field 0x00504030 (80 x 80 shorts, the start 1, each step + 1 + the
+// entered cell's delay), which the game then reads: FUN_00472227 (a detour over 5x the straight distance is
+// given up), FUN_00472392 (walks down the field from the goal into the unit's waypoints) and FUN_0047265d
+// (no route: the reached cell to aim at instead). The search now is one A* on exactly the same inputs: the
+// template 0x00507250, the game's own marks for standing units (FUN_00471f45), heights 0x004f7d80 within 1
+// and the delay map 0x004f2770, at the same cost (1 a step + delay, so the give-up rule reads the same
+// numbers), with straight steps preferred to diagonal ones on equal cost (10 / 14). It writes the field the
+// readers expect: only the route's cells when there is one (so the walk down follows it exactly), every
+// reached cell when there isn't. The computer's units and yours alike; the state-9 search (FUN_00471718)
+// is left alone.
+static BOOL g_fixAStar, g_aStarOn;
+typedef void (__cdecl *route_search_t)(int, int, int, int, int);
+static route_search_t o_route_search;
+#define AS_SHIFT 17   // cost = (game cost << 17) + 10 / 14 per step: the game's cost first, straight steps on ties
+#define AS_FIELD_MAX 997   // the field's markers start at 0x3e6 (998)
+static int g_asLastLen, g_asLastCost;   // (the last search: its route's cells and game cost, for the log and tests)
+static inline long long as_h(int c, int tx, int ty)   // never over the real cost: 1 a step at least, octile 10 / 14
+{
+	int ax = abs(c % 80 - tx), ay = abs(c / 80 - ty), mx = max(ax, ay);
+	return ((long long)mx << AS_SHIFT) + 10 * mx + 4 * min(ax, ay);
+}
+// field: passable cells 0, others not (the game's markers); height and delay: 80 x 80 bytes. Returns 1 with a
+// route (its cells numbered along it, start 1), 0 without (every reached cell numbered).
+static int astar_field(short *field, const BYTE *height, const BYTE *delay, int s, int t)
+{
+	static long long g[6400];
+	static int prim[6400], from[6400];
+	// each entry keeps the key it was pushed with: a cell whose cost later drops is pushed again, and the old
+	// entry (dropped on popping, as closed) must not change its place in the heap
+	static struct { long long f; int c; } heap[6400 * 8];
+	static unsigned stamp[6400], cur;
+	static BYTE closed[6400];
+	static const int ndx[8] = { 0, 1, 1, 1, 0, -1, -1, -1 }, ndy[8] = { -1, -1, 0, 1, 1, 1, 0, -1 };   // the game's order
+	int tx = t % 80, ty = t / 80, hn = 0;
+	cur++;
+	g_asLastLen = 0; g_asLastCost = -1;
+#define AS_PUSH(cell) do { int i_ = hn++; heap[i_].c = (cell); heap[i_].f = g[cell] + as_h((cell), tx, ty); \
+	while (i_ > 0) { int p_ = (i_ - 1) / 2; if (heap[p_].f <= heap[i_].f) break; \
+	long long tf_ = heap[p_].f; int tc_ = heap[p_].c; heap[p_] = heap[i_]; heap[i_].f = tf_; heap[i_].c = tc_; i_ = p_; } } while (0)
+	stamp[s] = cur; g[s] = 0; prim[s] = 0; from[s] = -1; closed[s] = 0;
+	AS_PUSH(s);
+	int found = 0;
+	while (hn > 0) {
+		int u = heap[0].c;
+		heap[0] = heap[--hn];
+		for (int i = 0;;) {
+			int l = 2 * i + 1, r = l + 1, m = i;
+			if (l < hn && heap[l].f < heap[m].f) m = l;
+			if (r < hn && heap[r].f < heap[m].f) m = r;
+			if (m == i) break;
+			long long tf = heap[m].f; int tc = heap[m].c; heap[m] = heap[i]; heap[i].f = tf; heap[i].c = tc; i = m;
+		}
+		if (closed[u]) continue;
+		closed[u] = 1;
+		if (u == t) { found = 1; break; }
+		int ux = u % 80, uy = u / 80, hu = height[u];
+		for (int d = 0; d < 8; d++) {
+			int vx = ux + ndx[d], vy = uy + ndy[d];
+			if (vx < 0 || vx > 79 || vy < 0 || vy > 79) continue;
+			int v = vy * 80 + vx;
+			if (field[v] != 0 || abs((int)height[v] - hu) > 1) continue;
+			if (stamp[v] != cur) { stamp[v] = cur; closed[v] = 0; g[v] = 0x7fffffffffffffffLL; }
+			if (closed[v]) continue;
+			int p = prim[u] + 1 + delay[v];
+			long long cost = ((long long)p << AS_SHIFT) + (g[u] & ((1LL << AS_SHIFT) - 1)) + (ndx[d] && ndy[d] ? 14 : 10);
+			if (cost >= g[v]) continue;
+			g[v] = cost; prim[v] = p; from[v] = u;
+			if (hn < (int)(sizeof heap / sizeof heap[0])) AS_PUSH(v);
+		}
+	}
+#undef AS_PUSH
+	field[s] = 1;
+	if (found) g_asLastCost = prim[t];
+	// A route is written only while its cost fits under the markers. One that doesn't (slow cells cost 100
+	// each) reads to the game as none: the original's goal went over 0x3e5, the give-up rule let it be, the walk
+	// down found nothing, and FUN_0047265d picked a reached cell instead. So it does here too.
+	if (found && 1 + prim[t] <= AS_FIELD_MAX) {
+		int n = 0;
+		for (int c = t; c != s && n < 6400; c = from[c], n++) field[c] = (short)(1 + prim[c]);   // 1 + its cost so far
+		g_asLastLen = n;
+		return 1;
+	}
+	for (int c = 0; c < 6400; c++)   // no route: every reached cell that fits, for FUN_0047265d's nearest one
+		if (c != s && stamp[c] == cur && closed[c] && 1 + prim[c] <= AS_FIELD_MAX) field[c] = (short)(1 + prim[c]);
+	return 0;
+}
+
+static void __cdecl h_route_search(int mode, int sx, int sy, int dx, int dy)
+{
+	if (!g_aStarOn || mode != 0 || sx < 0 || sx > 79 || sy < 0 || sy > 79 || dx < 0 || dx > 79 || dy < 0 || dy > 79) {
+		o_route_search(mode, sx, sy, dx, dy);
+		return;
+	}
+	if (((int (__cdecl *)(int, int, int, int))0x00404f4c)(sx, sy, dx, dy) < 2) return;   // (next to it: as the game)
+	short *field = (short *)0x00504030;
+	memcpy(field, (const void *)0x00507250, 0x3200);
+	((void (__cdecl *)(void))0x00471f45)();   // the units standing in the way, as the game marks them
+	int s = sy * 80 + sx, t = dy * 80 + dx;
+	*(int *)0x004f7d70 = s; *(int *)0x004f0378 = t;
+	(*(int *)0x004f037c)++;   // (the game's own count of searches)
+	if (field[t] == 0x3e6) field[t] = 0;   // a unit standing on the goal: the goal still counts
+	else if (field[t] > 0x3e6) return;     // can't stand there: no route (as the game)
+	int found = astar_field(field, (const BYTE *)0x004f7d80, (const BYTE *)0x004f2770, s, t);
+	if (g_blog) {
+		int me = FIG_CUR;
+		g_bsearch++;
+		if (!found) g_bsearchFail++;
+		if (g_battleLog >= 1) {
+			if (found) blog("path fig %d %d,%d -> %d,%d A* %d cells, cost %d%s", me, sx, sy, dx, dy, g_asLastLen, g_asLastCost,
+				g_asLastLen >= 150 ? " (over 150: the game drops it)" : "");
+			else if (g_asLastCost >= 0) blog("path fig %d %d,%d -> %d,%d A* cost %d, over the field's limit: no route for the game", me, sx, sy, dx, dy, g_asLastCost);
+			else blog("path fig %d %d,%d -> %d,%d A* no route", me, sx, sy, dx, dy);
+		}
+	}
+}
+
 static void battle_reset(void)
 {
 	g_btick = 0;
 	if (!pathcounters_apply(fix_on(g_fixPathCounters)) && g_fixPathCounters) g_fixPathCounters = FALSE, logf_("path counters fix: not the code we know, off");
+	g_aStarOn = fix_on(g_fixAStar) && o_route_search;
 	g_ncross = 0; memset(g_asCross, 0, sizeof g_asCross); memset(g_asPhase, 0, sizeof g_asPhase); memset(g_asSince, 0, sizeof g_asSince); memset(g_asIn, 0, sizeof g_asIn);
 	memset(g_asX, 0xff, sizeof g_asX); memset(g_asY, 0xff, sizeof g_asY); memset(g_asMoved, 0, sizeof g_asMoved);
 	memset(g_fHold, 0, sizeof g_fHold); memset(g_fLogNext, 0, sizeof g_fLogNext); g_bfire = 0;
@@ -15057,11 +15179,12 @@ static void install_game_fixes(void)
 	g_fixGroupMove = GetPrivateProfileIntA("Game", "GroupMoveFix", 1, g_iniPath) != 0;
 	g_fixPathCounters = GetPrivateProfileIntA("Game", "PathCountersFix", 1, g_iniPath) != 0;
 	logf_("path counters fix %s", g_fixPathCounters ? "on" : "off");
+	g_fixAStar = GetPrivateProfileIntA("Game", "PathAStar", 1, g_iniPath) != 0;
 	g_aiLevelSet = GetPrivateProfileIntA("Game", "BattleAI", 0, g_iniPath);
 	if (g_aiLevelSet < 0 || g_aiLevelSet >= AI_LEVELS) g_aiLevelSet = 0;
 	g_aiParts = GetPrivateProfileIntA("Debug", "AiParts", AI_ALL, g_iniPath);
 	BOOL figLoop = FALSE;
-	if (g_battleLog || g_fixJitter || g_fixMopUp || g_fixEngage || g_fixGroupMove || g_aiLevelSet) {
+	if (g_battleLog || g_fixJitter || g_fixMopUp || g_fixEngage || g_fixGroupMove || g_fixAStar || g_aiLevelSet) {
 		static const BYTE kFigLoop[] = { 0x55, 0x8B, 0xEC, 0x83, 0xEC, 0x04 };  // push ebp; mov ebp,esp; sub esp,4
 		figLoop = hook_code((BYTE *)0x004822ed, kFigLoop, sizeof kFigLoop, h_fig_loop, &o_fig_loop);
 	}
@@ -15073,6 +15196,11 @@ static void install_game_fixes(void)
 		static const BYTE kGroupTick[] = { 0x55, 0x8B, 0xEC, 0x53, 0x56, 0x57 };   // push ebp; mov ebp,esp; push ebx/esi/edi
 		if (figLoop) hook_code((BYTE *)0x00489401, kGroupTick, sizeof kGroupTick, h_group_tick, &o_group_tick);
 		logf_("battle log %s (level %d)", figLoop ? "on" : "failed", g_battleLog);
+	}
+	if (g_fixAStar) {
+		static const BYTE kRoute[] = { 0x55, 0x8B, 0xEC, 0x83, 0xEC, 0x10 };   // push ebp; mov ebp,esp; sub esp,10h
+		if (!figLoop || !hook_code((BYTE *)0x0047095e, kRoute, sizeof kRoute, h_route_search, &o_route_search)) g_fixAStar = FALSE;
+		logf_("A* routes %s", g_fixAStar ? "on" : "off");
 	}
 	if (g_fixJitter) {
 		static const BYTE kMover[] = { 0x55, 0x8B, 0xEC, 0x83, 0xEC, 0x0C };   // push ebp; mov ebp,esp; sub esp,0Ch

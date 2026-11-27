@@ -86,6 +86,7 @@ static void t_reset(void)
 #include "t_settings.c"
 #include "t_input.c"
 #include "t_hooks.c"
+#include "t_astar.c"
 
 __declspec(dllexport) int run_tests(const char *filter, void *gameLo, void *gameHi)
 {
