@@ -14750,19 +14750,22 @@ static void ord_skirmish_step(int g)
 	}
 }
 
-// The nearest enemy unit to any member of group g within reach (0: none); its distance in *dist.
+// The nearest enemy unit to any member of group g within reach that can walk up to that member soon
+// (can_reach_soon: not one across a river or behind stakes, which the group could never get to); 0: none. Its
+// distance in *dist.
 static int ord_enemy_near(int g, int reach, int *dist)
 {
-	int side = GRP_B(g, 0x00), best = 0, bd = reach + 1;
+	int side = GRP_B(g, 0x00), best = 0, bd = reach + 1, bm = 0;
 	for (int i = 1; i < 0x51; i++) {
 		if (!ord_member(i, g)) continue;
 		int x = FIG_S(i, 0x20), y = FIG_S(i, 0x22);
 		for (int e = 1; e < 0x51; e++) {
 			if (!ord_enemy(e, side)) continue;
 			int d = cheb(x, y, FIG_S(e, 0x20), FIG_S(e, 0x22));
-			if (d < bd) { bd = d; best = e; }
+			if (d < bd) { bd = d; best = e; bm = i; }
 		}
 	}
+	if (best && !can_reach_soon(best, bm)) best = 0;
 	if (dist) *dist = bd;
 	return best;
 }

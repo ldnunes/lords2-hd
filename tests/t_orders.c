@@ -159,6 +159,18 @@ TEST(orders_attack_move_melee_charges_what_it_meets)
 	CHECK_EQ(g_ord[3].am, AM_WALK); CHECK_EQ(t_ordCalls, 2); CHECK_EQ(t_ordX, 20); CHECK_EQ(t_ordY, 60);   // on its way again
 }
 
+TEST(orders_attack_move_melee_walks_past_an_enemy_across_water)
+{
+	t_orders_setup();
+	t_ogroup(3, 1, 1, 3, 1, 20, 20); t_unit(1, 1, 20, 20, 3);
+	t_ogroup(9, 2, 0, 2, 1, 20, 23); t_unit(9, 2, 20, 23, 9);
+	t_flags(0, 21, 79, 22, FL_WATER);              // a river between them, no bridge
+	h_order(3, 60, 20, 0, 0, ORD_ATTACK);
+	FIG(1)[0x31] = ST_MARCH;
+	t_ord_steps(16);
+	CHECK_EQ(g_ord[3].am, AM_WALK); CHECK_EQ(FIG(1)[0x31], ST_MARCH);
+}
+
 TEST(orders_attack_move_chasers_let_runners_go)
 {
 	t_orders_setup();
