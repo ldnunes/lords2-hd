@@ -339,3 +339,32 @@ TEST(controls_modern_right_drag_lines_the_groups_up)
 	CHECK_EQ(t_bc_ox[0], 37); CHECK_EQ(t_bc_ox[1], 46);
 	t_bc_end();
 }
+
+TEST(controls_modern_side_panel_and_target_tolerance)
+{
+	t_bc_battle(TRUE);
+	t_bc_army();
+	BYTE both[0x51] = { 0 }; both[5] = both[6] = 1;
+	bc_apply(both, TRUE);
+	*(BYTE *)0x004e6900 = 0; *(BYTE *)0x004eafb4 = 1;   // a left press on the side panel's list ...
+	*(int *)0x0056d5d0 = 4;                             // ... on a man of group 6
+	o_right_click = t_bc_int;                           // (the game's: it took him off and says so)
+	CHECK_EQ(h_right_click(), 7);
+	CHECK(t_bc_sel(1) && t_bc_sel(2) && t_bc_sel(3));
+	CHECK(!t_bc_sel(4) && !t_bc_sel(5));                // his whole group off
+	*(BYTE *)0x004eafb4 = 0;
+
+	CHECK_EQ(bc_target(40, 30), 6);                     // the enemy on the cell
+	CHECK_EQ(bc_target(40, 29), 6);                     // a click on his upper half: the cell above his
+	CHECK_EQ(bc_target(40, 31), 0);
+	CHECK_EQ(bc_target(11, 9), 0);                      // never one of yours
+	FIG(6)[0x31] = ST_DYING;
+	CHECK_EQ(bc_target(40, 30), 0);                     // nor a dying man
+	*(int *)0x005533b8 = 6;
+	CHECK_EQ(bc_target(1, 1), 6);                       // the game's own target first
+
+	InterlockedExchange(&g_wasd, 1);                    // a scroll key held as the battle ends: let go
+	*(int *)0x0057c8fc = 0; bc_sync();
+	CHECK_EQ(g_wasd, 0);
+	t_bc_end();
+}

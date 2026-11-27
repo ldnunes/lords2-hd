@@ -13054,6 +13054,7 @@ static void bc_sync(void)
 		g_bcLastKey = 0;
 		if (g_bcSet) logf_("battle controls this battle: %s", g_bcModern ? "Modern" : "Classic (Modern's hooks failed)");
 	}
+	if (now != g_bcInBattle && g_bcSet) InterlockedExchange(&g_wasd, 0);   // (a scroll key held across: its key-up isn't one there)
 	g_bcInBattle = now;
 }
 static BOOL bc_modern(void) { bc_sync(); return g_bcModern && IN_BATTLE_NOW() && !*(int *)0x00553030; }
@@ -13183,9 +13184,8 @@ static void bc_line(const BYTE sel[0x51], int n, const int cx[0x51], const int c
 		ly[g] = ay + ((by - ay) * k * 2 + (n - 1) * (by >= ay ? 1 : -1)) / (2 * (n - 1));
 	}
 }
-// What a right click on x, y attacks: the game's own target (FUN_0047ed9b: a gate for catapults, an enemy) when it
-// set one, else an enemy standing on the cell or the one below it (a man is drawn above his cell). The game's
-// own is often missing: it counts the selected men by the type of figure DAT_0053e8f8, whatever loop left that.
+// What a right click on x, y attacks: the game's own target (FUN_0047ed9b: a gate for catapults, an enemy under the
+// cursor), else an enemy standing on the cell below (a man is drawn above his cell: a click on his upper half).
 static int bc_target(int x, int y)
 {
 	if (BC_TARGET) return BC_TARGET;
