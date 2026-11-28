@@ -5,6 +5,9 @@
 static void t_bs_start(BOOL on)   // a single-player battle running, the speed keys on or off, at 1x
 {
 	*(int *)0x0057c8fc = 2;    // a battle
+	*(int *)0x0052af94 = 3;    // a game running
+	*(BYTE *)0x004eac50 = 41;  // the battlefield
+	*(int *)0x0057c998 = 1;    // the game's step count
 	*(int *)0x00553030 = 0;    // no multiplayer session
 	g_bsKeys = on;
 	g_bsLevel = BS_NORMAL; g_bsAcc = 0; g_bsNoteT = 0; g_bsEatChar = FALSE;
@@ -102,6 +105,42 @@ TEST(battle_speed_back_to_1x_after_the_battle)
 	g_bsLevel = 0; g_bsAcc = 1;          // a half step left over at 0.5x isn't carried into the next battle
 	*(int *)0x0057c8fc = 0; bspeed_steps(0);
 	CHECK_EQ(g_bsAcc, 0);
+	*(int *)0x0057c8fc = 0;
+}
+
+/* The battle flag is 2 on the custom battle screen before the battle (mode 2) and on the results after it: no keys
+ * there, the game's steps, and the next battle at 1x. On the end scroll (screen 43, mode 3) no keys either. */
+TEST(battle_speed_only_on_the_battlefield)
+{
+	t_bs_start(TRUE);
+	*(int *)0x0052af94 = 2; *(BYTE *)0x004eac50 = 31;   // the custom battle screen
+	CHECK(!bspeed_key(VK_ADD, 0)); CHECK(!bspeed_char('+'));
+	CHECK_EQ(g_bsLevel, BS_NORMAL);
+	*(int *)0x0052af94 = 3; *(BYTE *)0x004eac50 = 41;   // the battle
+	CHECK(bspeed_key(VK_ADD, 0)); CHECK(bspeed_key(VK_ADD, 0));
+	CHECK_EQ(bspeed_steps(1), 3);
+	*(BYTE *)0x004eac50 = 0x2b;                         // its end scroll: the keys aren't ours, the note goes
+	CHECK(!bspeed_key(VK_SUBTRACT, 0)); CHECK_EQ(g_bsLevel, 3);
+	CHECK(!bspeed_note_on());
+	*(BYTE *)0x004eac50 = 46; *(int *)0x0052af94 = 2;   // the results, still with the battle flag
+	CHECK_EQ(bspeed_steps(1), 1);
+	CHECK_EQ(g_bsLevel, BS_NORMAL);
+	*(BYTE *)0x004eac50 = 41; *(int *)0x0052af94 = 3;   // the next battle
+	CHECK_EQ(bspeed_steps(1), 1);
+	*(int *)0x0057c8fc = 0;
+}
+
+TEST(battle_speed_new_battle_by_its_step_count)   // a battle straight after another: 1x again
+{
+	t_bs_start(TRUE);
+	*(int *)0x0057c998 = 5000;
+	bspeed_steps(0);
+	g_bsLevel = 3;
+	*(int *)0x0057c998 = 5003;
+	CHECK_EQ(bspeed_steps(1), 3);        // the same battle going on
+	*(int *)0x0057c998 = 2;              // the count started again
+	CHECK_EQ(bspeed_steps(1), 1);
+	CHECK_EQ(g_bsLevel, BS_NORMAL);
 	*(int *)0x0057c8fc = 0;
 }
 

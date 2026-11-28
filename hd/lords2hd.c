@@ -5452,19 +5452,29 @@ static int g_bsAcc;                // a half step carried to the next frame (0.5
 static DWORD g_bsNoteT;            // when the speed was last changed (its note shows BS_NOTE_MS), 0 = no note
 static BOOL g_bsEatChar;           // the key's typed character comes next: not the game's
 static BOOL fix_on(BOOL fix);
-static BOOL bspeed_on(void) { return fix_on(g_bsKeys) && *(int *)0x0057c8fc == 2; }
+// In a battle: the battle flag DAT_0057c8fc (2) is already set on the custom battle screens (mode 2) and still set on
+// the results screen after it, so the game's mode (DAT_0052af94) must say a game is running (3) too: a battle, its
+// Esc menu, its end scroll and video. The keys and the note: on the battlefield's own screens only (0x28-0x2a, as the
+// main loop FUN_004b99c0 tests them).
+static BOOL bspeed_on(void) { return fix_on(g_bsKeys) && *(int *)0x0057c8fc == 2 && *(int *)0x0052af94 == 3; }
+static BOOL bspeed_field(void) { BYTE s = *(BYTE *)0x004eac50; return bspeed_on() && s >= 0x28 && s <= 0x2a; }
 static const char *bspeed_name(void) { return kBsName[bspeed_on() ? g_bsLevel : BS_NORMAL]; }
-static BOOL bspeed_note_on(void) { return g_bsNoteT && GetTickCount() - g_bsNoteT < BS_NOTE_MS && bspeed_on(); }
+static BOOL bspeed_note_on(void) { return g_bsNoteT && GetTickCount() - g_bsNoteT < BS_NOTE_MS && bspeed_field(); }
 // The game's steps this frame (FUN_004bb978's count) -> the steps to run. Called every frame, paused too.
 static int bspeed_steps(int n)
 {
 	static BOOL was;
+	static int lastStep;
 	if (g_bsNoteT && !bspeed_note_on()) { g_bsNoteT = 0; InterlockedExchange(&g_forcePresent, 1); mark_dirty(); } // the note off again, on a still picture too
 	if (!bspeed_on()) {
 		if (was) { g_bsLevel = BS_NORMAL; g_bsAcc = 0; }   // the battle is over: the next one starts at 1x
 		was = FALSE;
 		return n;
 	}
+	// a new battle straight after another: the game's step count (DAT_0057c998) starts again (as h_fig_loop sees it)
+	int step = *(int *)0x0057c998;
+	if (was && step < lastStep) { g_bsLevel = BS_NORMAL; g_bsAcc = 0; }
+	lastStep = step;
 	was = TRUE;
 	if (n <= 0) return n;
 	g_bsAcc += n * kBsHalves[g_bsLevel];
@@ -5472,11 +5482,11 @@ static int bspeed_steps(int n)
 	g_bsAcc %= 2;
 	return r;
 }
-// A key down (lp as WM_KEYDOWN's): TRUE when it is one of ours, in a battle (not while the F10 panel is up).
+// A key down (lp as WM_KEYDOWN's): TRUE when it is one of ours, on the battlefield (not while the F10 panel is up).
 static BOOL bspeed_key(WPARAM vk, LPARAM lp)
 {
 	int d = vk == VK_ADD || vk == VK_OEM_PLUS ? 1 : vk == VK_SUBTRACT || vk == VK_OEM_MINUS ? -1 : vk == VK_MULTIPLY ? 0 : 2;
-	if (d == 2 || g_menuOpen || !bspeed_on()) return FALSE;
+	if (d == 2 || g_menuOpen || !bspeed_field()) return FALSE;
 	g_bsEatChar = TRUE;
 	if (lp & 0x40000000) return TRUE;   // held down: one level a press
 	int l = d ? g_bsLevel + d : BS_NORMAL;
