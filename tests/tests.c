@@ -94,6 +94,7 @@ static void t_reset(void)
 #include "t_groupspeed.c"
 #include "t_controls.c"
 #include "t_armybar.c"
+#include "t_battlespeed.c"
 
 __declspec(dllexport) int run_tests(const char *filter, void *gameLo, void *gameHi)
 {

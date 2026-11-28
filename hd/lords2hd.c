@@ -5445,6 +5445,102 @@ static void gpu_pass(int ps, ID3D11ShaderResourceView *srv, int sw, int sh, ID3D
 }
 static void perf_draw(HDC dc, int vw, int vh);
 static void gpu_record(ID3D11Texture2D *back, const RECT *v);
+
+// ---- Battle speed keys ([Game] BattleSpeedKeys=1, single player) --------------------------------------------
+// The game runs a battle in logic steps. Each frame FUN_004bb978 (h_logic_steps) says how many to run: 0 or 1, one
+// once 10 * (10 - game speed / 10) + 2 ms have passed since the last (the game speed slider, DAT_0053f230: 12 ms at
+// its default 90, about 82 steps a second), and the main loop (FUN_004b99c0) moves the battle's units that many
+// times. Here each of the game's own steps becomes half a step (every other one left out), 1, 2 or 3: the battle is
+// the same step for step, its steps only come slower or faster in real time. Numpad + / Numpad - (or = and - on the
+// main keys) one level faster or slower, Numpad * back to 1x; the speed shows for a moment at the top of the picture.
+// Not in multiplayer (every player's PC works the battle out itself, all at one pace), and back to 1x after each battle.
+#define BS_LEVELS 4
+#define BS_NORMAL 1
+#define BS_NOTE_MS 1500
+static const int kBsHalves[BS_LEVELS] = { 1, 2, 4, 6 };   // steps run for every two of the game's
+static const char *const kBsName[BS_LEVELS] = { "0.5x", "1x", "2x", "3x" };
+static BOOL g_bsKeys;              // [Game] BattleSpeedKeys
+static int g_bsLevel = BS_NORMAL;
+static int g_bsAcc;                // a half step carried to the next frame (0.5x)
+static DWORD g_bsNoteT;            // when the speed was last changed (its note shows BS_NOTE_MS), 0 = no note
+static BOOL g_bsEatChar;           // the key's typed character comes next: not the game's
+static BOOL fix_on(BOOL fix);
+// In a battle: the battle flag DAT_0057c8fc (2) is already set on the custom battle screens (mode 2) and still set on
+// the results screen after it, so the game's mode (DAT_0052af94) must say a game is running (3) too: a battle, its
+// Esc menu, its end scroll and video. The keys and the note: on the battlefield's own screens only (0x28-0x2a, as the
+// main loop FUN_004b99c0 tests them).
+static BOOL bspeed_on(void) { return fix_on(g_bsKeys) && *(int *)0x0057c8fc == 2 && *(int *)0x0052af94 == 3; }
+static BOOL bspeed_field(void) { BYTE s = *(BYTE *)0x004eac50; return bspeed_on() && s >= 0x28 && s <= 0x2a; }
+static const char *bspeed_name(void) { return kBsName[bspeed_on() ? g_bsLevel : BS_NORMAL]; }
+static BOOL bspeed_note_on(void) { return g_bsNoteT && GetTickCount() - g_bsNoteT < BS_NOTE_MS && bspeed_field(); }
+// The game's steps this frame (FUN_004bb978's count) -> the steps to run. Called every frame, paused too.
+static int bspeed_steps(int n)
+{
+	static BOOL was;
+	static int lastStep;
+	if (g_bsNoteT && !bspeed_note_on()) { g_bsNoteT = 0; InterlockedExchange(&g_forcePresent, 1); mark_dirty(); } // the note off again, on a still picture too
+	if (!bspeed_on()) {
+		if (was) { g_bsLevel = BS_NORMAL; g_bsAcc = 0; }   // the battle is over: the next one starts at 1x
+		was = FALSE;
+		return n;
+	}
+	// a new battle straight after another: the game's step count (DAT_0057c998) starts again (as h_fig_loop sees it)
+	int step = *(int *)0x0057c998;
+	if (was && step < lastStep) { g_bsLevel = BS_NORMAL; g_bsAcc = 0; }
+	lastStep = step;
+	was = TRUE;
+	if (n <= 0) return n;
+	g_bsAcc += n * kBsHalves[g_bsLevel];
+	int r = g_bsAcc / 2;
+	g_bsAcc %= 2;
+	return r;
+}
+// A key down (lp as WM_KEYDOWN's): TRUE when it is one of ours, on the battlefield (not while the F10 panel is up).
+static BOOL bspeed_key(WPARAM vk, LPARAM lp)
+{
+	int d = vk == VK_ADD || vk == VK_OEM_PLUS ? 1 : vk == VK_SUBTRACT || vk == VK_OEM_MINUS ? -1 : vk == VK_MULTIPLY ? 0 : 2;
+	if (d == 2 || g_menuOpen || !bspeed_field()) return FALSE;
+	g_bsEatChar = TRUE;
+	if (lp & 0x40000000) return TRUE;   // held down: one level a press
+	int l = d ? g_bsLevel + d : BS_NORMAL;
+	g_bsLevel = l < 0 ? 0 : l >= BS_LEVELS ? BS_LEVELS - 1 : l;
+	g_bsNoteT = GetTickCount();
+	if (!g_bsNoteT) g_bsNoteT = 1;   // (0 = no note)
+	logf_("battle speed %s", kBsName[g_bsLevel]);
+	InterlockedExchange(&g_forcePresent, 1);
+	mark_dirty();
+	return TRUE;
+}
+// The typed character after one of our keys (+, -, *, =): kept from the game (its text field routine, FUN_00401a20).
+static BOOL bspeed_char(WPARAM ch)
+{
+	if (!g_bsEatChar) return FALSE;
+	g_bsEatChar = FALSE;
+	return ch == '+' || ch == '-' || ch == '*' || ch == '=';
+}
+// The note, at the top of the picture (vw x vh), on a DC holding it: a parchment label as the F10 panel's.
+static void bspeed_note_draw(HDC dc, int vw, int vh)
+{
+	char s[40];
+	snprintf(s, sizeof s, "Battle speed %s", kBsName[g_bsLevel]);
+	int fh = max(16, vh / 28), pad = fh / 2, edge = max(2, fh / 8);
+	HFONT f = CreateFontA(-fh, 0, 0, 0, FW_BOLD, 0, 0, 0, ANSI_CHARSET, 0, 0, ANTIALIASED_QUALITY, 0, "Georgia");
+	HGDIOBJ o = SelectObject(dc, f);
+	SIZE sz;
+	GetTextExtentPoint32A(dc, s, (int)strlen(s), &sz);
+	RECT b = { (vw - sz.cx) / 2 - pad, vh / 14, (vw + sz.cx) / 2 + pad, vh / 14 + sz.cy + pad };
+	RECT e = { b.left - edge, b.top - edge, b.right + edge, b.bottom + edge };
+	HBRUSH be = CreateSolidBrush(RGB(92, 52, 24)), bp = CreateSolidBrush(RGB(222, 196, 140));
+	FillRect(dc, &e, be);
+	FillRect(dc, &b, bp);
+	DeleteObject(be); DeleteObject(bp);
+	SetBkMode(dc, TRANSPARENT);
+	SetTextColor(dc, RGB(120, 20, 10));
+	TextOutA(dc, b.left + pad, b.top + pad / 2, s, (int)strlen(s));
+	SelectObject(dc, o);
+	DeleteObject(f);
+}
+
 // The picture to the window by the GPU; FALSE: draw it on the CPU instead.
 static BOOL gpu_present(const RECT *v, const DWORD *src, int sw, int sh)
 {
@@ -5495,8 +5591,10 @@ static BOOL gpu_present(const RECT *v, const DWORD *src, int sw, int sh)
 	}
 	else gpu_pass(mode ? GP_CR : GP_BIL, g_gpu.srcV, sw, sh, bv, v->left, v->top, vw, vh, 0);
 	tSub2 = perf_now();
-	if (g_statsOn) { // the overlay: drawn by GDI into a small bitmap, magenta where it is see-through
-		int ow = min(vw, max(640, vw * 6 / 10)), oh = min(vh, max(120, vh / 7));
+	BOOL note = bspeed_note_on();
+	if (g_statsOn || note) { // the overlay: drawn by GDI into a small bitmap, magenta where it is see-through
+		// (the battle speed's note, in the middle: the whole width)
+		int ow = note ? vw : min(vw, max(640, vw * 6 / 10)), oh = min(vh, max(120, vh / 7));
 		if (ow != g_gpu.ovlW || oh != g_gpu.ovlH) {
 			if (g_gpu.ovlDC) { DeleteDC(g_gpu.ovlDC); DeleteObject(g_gpu.ovlBmp); g_gpu.ovlDC = NULL; }
 			BITMAPINFOHEADER ob = { sizeof ob, ow, -oh, 1, 32, BI_RGB };
@@ -5507,7 +5605,8 @@ static BOOL gpu_present(const RECT *v, const DWORD *src, int sw, int sh)
 		}
 		if (g_gpu.ovlW) {
 			for (int i = 0; i < ow * oh; i++) g_gpu.ovlBits[i] = 0xff00ff;
-			perf_draw(g_gpu.ovlDC, vw, vh);
+			if (g_statsOn) perf_draw(g_gpu.ovlDC, vw, vh);
+			if (note) bspeed_note_draw(g_gpu.ovlDC, vw, vh);
 			GdiFlush();
 			if (gpu_upload(g_gpu.ovl, g_gpu.ovlBits, ow, oh, ow)) gpu_pass(GP_KEY, g_gpu.ovlV, ow, oh, bv, v->left, v->top, ow, oh, 0);
 		}
@@ -5605,10 +5704,10 @@ static void put_picture(HDC dc, const RECT *v, const DWORD *src, int sw, int sh,
 {
 	int vw = v->right - v->left, vh = v->bottom - v->top;
 	BITMAPINFOHEADER bi = { sizeof bi, sw, -sh, 1, 32, BI_RGB };
-	BOOL cr = g_upscaleCR, menu = g_menuOpen, shot = g_shotViewWanted, stats = g_statsOn;
+	BOOL cr = g_upscaleCR, menu = g_menuOpen, shot = g_shotViewWanted, stats = g_statsOn, note = bspeed_note_on();
 	perf_mark(PS_COMPOSE);
 	if (g_gpuWanted && g_gpu.state >= 0 && gpu_present(v, src, sw, sh)) return;
-	if (!cr && !menu && !shot && !stats) {
+	if (!cr && !menu && !shot && !stats && !note) {
 		SetStretchBltMode(dc, gdiMode);
 		if (gdiMode == HALFTONE) SetBrushOrgEx(dc, 0, 0, NULL);
 		StretchDIBits(dc, v->left, v->top, vw, vh, 0, 0, sw, sh, src, (BITMAPINFO *)&bi, DIB_RGB_COLORS, SRCCOPY);
@@ -5645,6 +5744,7 @@ static void put_picture(HDC dc, const RECT *v, const DWORD *src, int sw, int sh,
 	perf_mark(PS_SHARPEN);
 	if (menu && !menu_as_scroll()) menu_draw(g_outDC, vw, vh, v->left, v->top);
 	if (stats) perf_draw(g_outDC, vw, vh);
+	if (note) bspeed_note_draw(g_outDC, vw, vh);
 	GdiFlush();
 	if (shot && InterlockedExchange(&g_shotViewWanted, 0)) { // testing: the picture as on screen
 		char path[MAX_PATH];
@@ -7972,6 +8072,7 @@ static LRESULT remote_message(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 	}
 	if (n == 4) {
 		if (menu_key((int)wp)) return 0;
+		if (bspeed_key(wp, 0)) { g_bsEatChar = FALSE; return 0; }   // (the driver types no character after it)
 		if ((wp == VK_OEM_COMMA || wp == VK_OEM_PERIOD) && cycle_key(wp == VK_OEM_PERIOD ? 1 : -1)) return 0;
 		if (bc_key(wp, FALSE)) return 0;
 		CallWindowProcA(g_gameProc, hwnd, WM_KEYDOWN, wp, 1);
@@ -7980,6 +8081,11 @@ static LRESULT remote_message(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 	if (n == 28) {   // a typed character (the game reads H and V so)
 		if (bc_char(wp)) return 0;
 		return CallWindowProcA(g_gameProc, hwnd, WM_CHAR, wp, 1);
+	}
+	if (n == 31) { // testing: the game speed slider (DAT_0053f230, 10-100; the game's default 90)
+		*(int *)0x0053f230 = (int)wp;
+		logf_("game speed set to %d", (int)wp);
+		return 0;
 	}
 	if (n == 29) {   // Shift / Ctrl held (bit 1 / 2) until the next message 29: the game sees their key-down and key-up
 		static const struct { int bit; WPARAM vk; } kMods[] = { { RMOD_SHIFT, VK_SHIFT }, { RMOD_CTRL, VK_CONTROL } };
@@ -8088,6 +8194,8 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 	// The settings panel: F10 opens it; while open, keys and the mouse are its own.
 	if ((msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN) && menu_key((int)wp)) return 0;
 	if ((msg == WM_KEYUP || msg == WM_SYSKEYUP) && wp == VK_F10) return 0; // not Windows' menu key
+	if (msg == WM_KEYDOWN && bspeed_key(wp, lp)) return 0;   // the battle speed keys
+	if (msg == WM_CHAR && bspeed_char(wp)) return 0;
 	// WASD and the arrow keys: held keys scroll (wasd_edges); on the map or battlefield the game doesn't
 	// get them (the letters aren't typed)
 	if ((msg == WM_KEYDOWN || msg == WM_KEYUP) && wasd_bit(wp)) {
@@ -11227,9 +11335,9 @@ static int __cdecl h_logic_steps(void)
 	// Old-game habit: "Exit the game?" (screen 30) does not pause a battle (its entry in the
 	// pause table 0x4e31b0 is 0): the armies fight on behind the question. No steps while it is up.
 	// Not in a multiplayer game (DAT_00553030): there a player who stops stepping stalls everyone.
-	if (*(BYTE *)0x004eac50 == 0x1e && *(int *)0x0057c8fc == 2 && !*(int *)0x00553030) return 0;
+	if (*(BYTE *)0x004eac50 == 0x1e && *(int *)0x0057c8fc == 2 && !*(int *)0x00553030) return bspeed_steps(0);
 	mp_order_frame();   // Modern's multiplayer orders: at most one a frame
-	int n = o_logic_steps();
+	int n = bspeed_steps(o_logic_steps());   // the battle speed keys: half, 2 or 3 times the game's steps
 	g_frameSteps += n > 0 ? n : 0;
 	if (g_clickLog && n > 0) InterlockedExchangeAdd(&g_clSteps, n);
 	if (!g_timing) return n;
@@ -11740,6 +11848,13 @@ static void battle_second(const fig_snap *n)
 	blog("hash %08x", h);
 	blog("waiting pictures (battle so far): %u steps, picture changed %u, wake blips %u", g_bwSteps, g_bwFrames, g_bwBlips);
 	jq_log_second();
+	// the real time these 82 steps took (the game speed slider and the battle speed keys change it; the hashes
+	// above must not change with it)
+	static DWORD wallLast;
+	DWORD wall = timeGetTime();
+	blog("wall %lu ms for the last 82 steps, speed slider %d, battle speed %s", g_btick <= 82 || !wallLast ? 0ul : (unsigned long)(wall - wallLast),
+		*(int *)0x0053f230, bspeed_name());
+	wallLast = wall;
 	char tw[300] = "", *q = tw;
 	for (int i = 1; i < 0x51 && q < tw + sizeof tw - 12; i++) if (g_twitchSec[i]) q += sprintf(q, " %d:%u", i, g_twitchSec[i]);
 	blog("sec side%d %d side%d %d | moving %d waiting %d idle %d chasing %d melee %d | swaps %d edge-walks %d not-found %d dropped %d waits %d twitches %d held %d swaps-blocked %d targets %d woken %d gave-up %d engaged %d let-go %d resyncs %d support %d fire %d short-waits %d [%s] | groups%s",
@@ -17908,6 +18023,8 @@ static void install(void)
 	install_game_fixes();
 	static const BYTE kStepsPrologue[] = { 0x55, 0x8B, 0xEC, 0x83, 0xEC, 0x18 }; // push ebp; mov ebp,esp; sub esp,18h
 	hook_code((BYTE *)0x004bb978, kStepsPrologue, sizeof kStepsPrologue, h_logic_steps, &o_logic_steps);
+	g_bsKeys = GetPrivateProfileIntA("Game", "BattleSpeedKeys", 0, g_iniPath) != 0 && o_logic_steps;   // (they count the steps there)
+	logf_("battle speed keys %s", g_bsKeys ? "on" : "off");
 	if (memcmp((BYTE *)0x0040e8bb, kBlockPrologue, sizeof kBlockPrologue) == 0)
 		hook_code((BYTE *)0x0040e8bb, kBlockPrologue, sizeof kBlockPrologue, h_game_frame, &o_game_frame);
 	hook_import("smackw32.DLL", "#14", h_SmackOpen, &o_SmackOpen);
@@ -17991,7 +18108,7 @@ static void install(void)
 	if (o_load_file && redirect(LOAD_FILE, sizeof kLoadPrologue, h_load_file)) logf_("file loader hooked");
 }
 
-// A wide path in the ANSI code page, only if every letter has its own byte (no "?", no best fit: "Å" as
+// A wide path in the ANSI code page, only if every letter has its own byte (no "?", no best fit: "Ł" as
 // "L" names another folder).
 static BOOL ansi_exact(const WCHAR *w, char *out, int size)
 {
