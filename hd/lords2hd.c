@@ -11193,12 +11193,14 @@ static void clicklog_frame(void)
 // clock each frame), to check the frame limit leaves the game's own speed alone.
 typedef int (__cdecl *logic_steps_t)(void);
 static logic_steps_t o_logic_steps;
+static void mp_order_frame(void);
 static int __cdecl h_logic_steps(void)
 {
 	// Old-game habit: "Exit the game?" (screen 30) does not pause a battle (its entry in the
 	// pause table 0x4e31b0 is 0): the armies fight on behind the question. No steps while it is up.
 	// Not in a multiplayer game (DAT_00553030): there a player who stops stepping stalls everyone.
 	if (*(BYTE *)0x004eac50 == 0x1e && *(int *)0x0057c8fc == 2 && !*(int *)0x00553030) return 0;
+	mp_order_frame();   // Modern's multiplayer orders: at most one a frame
 	int n = o_logic_steps();
 	g_frameSteps += n > 0 ? n : 0;
 	if (g_clickLog && n > 0) InterlockedExchangeAdd(&g_clSteps, n);
@@ -11245,6 +11247,126 @@ static BOOL rule_on(int r, BOOL local)
 	return g_rulesGet && g_rulesGet(&v) && (v >> r & 1);
 }
 static BOOL fix_on(BOOL fix) { return fix && !*(int *)0x00553030; }
+
+// Battle controls in multiplayer ([Game] BattleControls=Classic|Modern, this player's own; [Game]
+// HostBattleControls=Any|Classic|Modern, when hosting). Each player picks a scheme, and the host may lock one for
+// everyone. Two bits of the host-decided rules above carry it (dplayx treats the mask as opaque: no new message,
+// nothing new on the wire). RU_BC_MODERN: Modern may be played (the host allows it and every player's ddraw can play
+// Modern's orders, which carry new verbs in the order's facing byte); RU_BC_LOCK: everyone plays the host's scheme.
+// The rules are 0 with a player without this patch, an older dplayx, or no rules yet, and 0 is Classic for everyone,
+// so a Modern order never reaches a game that can't read it:
+//   MODERN LOCK  in the game
+//     0     0    Classic for everyone (not every player can play Modern, or no rules)
+//     0     1    Classic for everyone (the host locked Classic)
+//     1     0    each player's own BattleControls
+//     1     1    Modern for everyone (the host locked Modern)
+// Single player: the player's own. battle_controls_effective() is what the Modern code asks.
+enum { BC_CLASSIC, BC_MODERN };
+enum { BC_HOST_ANY, BC_HOST_CLASSIC, BC_HOST_MODERN };
+enum { RU_BC_MODERN = 16, RU_BC_LOCK = 17 };   // (the campaign fixes keep bits 0-15)
+_Static_assert(RU_COUNT <= 16, "the campaign fixes reach the battle controls' rule bits");
+#define RU_FIX_MASK ((1u << RU_COUNT) - 1)
+static int g_battleControls = BC_CLASSIC;        // [Game] BattleControls
+static int g_hostBattleControls = BC_HOST_ANY;   // [Game] HostBattleControls
+static BOOL g_bcModernCan = TRUE;   // this ddraw can play Modern's orders (the Modern code clears it if its hooks fail)
+static const char *const kBcName[] = { "Classic", "Modern" };
+static const char *const kBcHostName[] = { "Any", "Classic", "Modern" };
+// "Modern" (any case) or "1" (the first Modern slice's ini) is Modern; anything else, or nothing, Classic
+static int bc_parse(const char *s)
+{
+	while (*s == ' ' || *s == '\t') s++;
+	return !_strnicmp(s, "Modern", 6) || (s[0] == '1' && !s[1]) ? BC_MODERN : BC_CLASSIC;
+}
+// "Classic" or "Modern" locks that scheme; anything else, or nothing, is Any
+static int bc_parse_host(const char *s)
+{
+	while (*s == ' ' || *s == '\t') s++;
+	return !_strnicmp(s, "Classic", 7) ? BC_HOST_CLASSIC : !_strnicmp(s, "Modern", 6) ? BC_HOST_MODERN : BC_HOST_ANY;
+}
+static DWORD bc_rule_can(BOOL modernCan) { return (modernCan ? 1u << RU_BC_MODERN : 0) | 1u << RU_BC_LOCK; }
+static DWORD bc_rule_want(int host)   // what a host asks for (dplayx ANDs it with every player's can)
+{
+	return host == BC_HOST_CLASSIC ? 1u << RU_BC_LOCK : host == BC_HOST_MODERN ? 1u << RU_BC_MODERN | 1u << RU_BC_LOCK : 1u << RU_BC_MODERN;
+}
+// the scheme this player plays: mp = a multiplayer game is open, known = the host's rules have come
+static int bc_decide(BOOL mp, BOOL known, DWORD rules, int own)
+{
+	if (!mp) return own;
+	if (!known || !(rules >> RU_BC_MODERN & 1)) return BC_CLASSIC;
+	return rules >> RU_BC_LOCK & 1 ? BC_MODERN : own;
+}
+__attribute__((unused)) static int battle_controls_effective(void)   // (asked by the Modern code)
+{
+	BOOL mp = *(int *)0x00553030 != 0;
+	DWORD v = 0;
+	BOOL known = mp && g_rulesGet && g_rulesGet(&v);
+	return bc_decide(mp, known, v, g_battleControls);
+}
+// for the log and session.txt: the game's battle controls and why
+static void bc_describe(char *s, size_t n, BOOL known, DWORD rules, int own)
+{
+	int you = bc_decide(TRUE, known, rules, own);
+	BOOL modern = rules >> RU_BC_MODERN & 1, lock = rules >> RU_BC_LOCK & 1;
+	if (!known) snprintf(s, n, "Classic (no rules from the host)");
+	else if (modern && lock) snprintf(s, n, "Modern for everyone (locked by the host; your own setting: %s)", kBcName[own]);
+	else if (lock) snprintf(s, n, "Classic for everyone (locked by the host; your own setting: %s)", kBcName[own]);
+	else if (modern) snprintf(s, n, "each player's own (you: %s)", kBcName[you]);
+	else snprintf(s, n, "Classic for everyone (not every player can play Modern: another version of the patch or none)");
+}
+
+// Multiplayer order pacer, for Modern battle controls. In multiplayer the game's order (network command 0x43,
+// FUN_0043c634) goes out three times with Sleep(30) between, so the game thread stalls about 60 ms an order; Modern
+// gives every selected group an order of its own, and ten groups at once would freeze the game for 0.6 s. Modern
+// queues them here instead (mp_order_enqueue), and mp_order_frame (once a frame, from h_logic_steps, on the game
+// thread) hands at most one to the sender Modern sets (g_mpOrderSend). A plain order for a group replaces whatever
+// that group still has waiting (in its place in the queue: the newest order counts, and it isn't sent late); an
+// append order (Shift, a queued waypoint) goes to the back. The sender returns FALSE when the game won't take the
+// order now (paused): it is kept and tried again the next frame, up to MP_ORDER_TRIES frames. Battle start and
+// end empty the queue. The game thread only: no lock.
+typedef struct { int group, x, y, target, wood, facing; BOOL append; int tries; } mp_order;
+typedef BOOL (*mp_order_send_fn)(const mp_order *);
+#define MP_ORDER_MAX 128
+#define MP_ORDER_TRIES 300
+static struct { mp_order q[MP_ORDER_MAX]; int n; int dropped; } g_mpo;
+static mp_order_send_fn g_mpOrderSend;   // set by the Modern code; NULL: nothing is sent (nothing is queued either)
+static void mp_order_clear(void) { g_mpo.n = 0; }
+__attribute__((unused)) static int mp_order_pending(void) { return g_mpo.n; }
+// FALSE: the queue is full (the order is not taken)
+__attribute__((unused)) static BOOL mp_order_enqueue(const mp_order *o)   // (called by the Modern code)
+{
+	mp_order e = *o;
+	e.tries = 0;
+	if (!e.append)
+		for (int i = 0; i < g_mpo.n; i++) if (g_mpo.q[i].group == e.group) {
+			g_mpo.q[i] = e;   // in its place; the group's later waiting orders go
+			int k = i + 1;
+			for (int j = i + 1; j < g_mpo.n; j++) if (g_mpo.q[j].group != e.group) g_mpo.q[k++] = g_mpo.q[j];
+			g_mpo.n = k;
+			return TRUE;
+		}
+	if (g_mpo.n >= MP_ORDER_MAX) return FALSE;
+	g_mpo.q[g_mpo.n++] = e;
+	return TRUE;
+}
+// one frame: the first waiting order to send; returns 1 if it was sent, 0 if none was
+static int mp_order_drain(mp_order_send_fn send)
+{
+	if (!g_mpo.n || !send) return 0;
+	BOOL sent = send(&g_mpo.q[0]);
+	if (!sent && ++g_mpo.q[0].tries < MP_ORDER_TRIES) return 0;
+	if (!sent) g_mpo.dropped++;
+	g_mpo.n--;
+	memmove(&g_mpo.q[0], &g_mpo.q[1], g_mpo.n * sizeof g_mpo.q[0]);
+	return sent ? 1 : 0;
+}
+static void mp_order_frame(void)
+{
+	if (!g_mpo.n) return;
+	if (*(int *)0x0057c8fc != 2) { mp_order_clear(); return; }   // the battle is over: its orders go with it
+	int dropped = g_mpo.dropped, group = g_mpo.q[0].group;
+	mp_order_drain(g_mpOrderSend);
+	if (g_mpo.dropped != dropped) logf_("multiplayer orders: an order for group %d not taken in %d frames, dropped", group, MP_ORDER_TRIES);
+}
 
 // Mop-Up fix. Mop-Up (FUN_0047a76d) marks each unit's group as hunting (DAT_0056654a, the flag the
 // AI's charge FUN_0048c8af also sets) and puts the unit in the chase state 8. The chase handler
@@ -16297,6 +16419,7 @@ static void battle_reset(void)
 	memset(g_cwPX, 0xff, sizeof g_cwPX); memset(g_cwPY, 0xff, sizeof g_cwPY);
 	g_gsSlowed = g_gsHalf = g_gsHurried = 0; g_cwExits = g_cwWaits = g_cwReleases = g_cwTimeouts = 0;
 	ord_reset();
+	mp_order_clear();   // no order of the last battle goes out in this one
 }
 
 static void __cdecl h_fig_loop(void)
@@ -16804,9 +16927,11 @@ static void mp_rules_sync(void)
 	}
 	if (set) {
 		DWORD can = (g_rationHooked ? 1u << RU_RATION : 0) | (g_canWheat ? 1u << RU_WHEAT : 0) |
-			(g_canCastleCap ? 1u << RU_CASTLECAP : 0) | (g_canSiege ? 1u << RU_SIEGE : 0) | (g_ordOn ? 1u << RU_ORDERS : 0);
-		DWORD want = !g_mpOffer ? 0 : ((g_jenMods && g_fixRation) ? 1u << RU_RATION : 0) | (g_fixWheat ? 1u << RU_WHEAT : 0) |
-			(g_fixCastleCap ? 1u << RU_CASTLECAP : 0) | (g_fixSiegeGarrison ? 1u << RU_SIEGE : 0);
+			(g_canCastleCap ? 1u << RU_CASTLECAP : 0) | (g_canSiege ? 1u << RU_SIEGE : 0) | (g_ordOn ? 1u << RU_ORDERS : 0) |
+			bc_rule_can(g_bcModernCan);
+		DWORD want = (!g_mpOffer ? 0 : ((g_jenMods && g_fixRation) ? 1u << RU_RATION : 0) | (g_fixWheat ? 1u << RU_WHEAT : 0) |
+			(g_fixCastleCap ? 1u << RU_CASTLECAP : 0) | (g_fixSiegeGarrison ? 1u << RU_SIEGE : 0)) |
+			bc_rule_want(g_hostBattleControls);   // (the battle controls: whatever HostOffersFixes says)
 		want |= g_ordOn ? 1u << RU_ORDERS : 0;   // (whatever the host offers: it only says the DLLs match)
 		if (can != lastCan || want != lastWant) set(id, can, want), lastCan = can, lastWant = want;
 	}
@@ -16819,9 +16944,11 @@ static void mp_rules_sync(void)
 	if (now != loggedGame) {
 		loggedGame = now;
 		if (game) {
-			char s[160] = "";
+			char s[160] = "", bc[160];
 			for (int r = 0; r < RU_COUNT; r++) if (v >> r & 1) snprintf(s + strlen(s), sizeof s - strlen(s), "%s%s", s[0] ? ", " : "", kRuleName[r]);
-			logf_("multiplayer game: %s", !known ? "no rules from the host: the original rules" : v ? s : "the original rules (the host's choice, or a player without this patch)");
+			logf_("multiplayer game: %s", !known ? "no rules from the host: the original rules" : v & RU_FIX_MASK ? s : "the original rules (the host's choice, or a player without this patch)");
+			bc_describe(bc, sizeof bc, known, v, g_battleControls);
+			logf_("multiplayer battle controls: %s", bc);
 		}
 	}
 }
@@ -16853,9 +16980,13 @@ static void mp_session_start(char *dir, size_t size)
 	fprintf(f, "connection: %s\n", conn);
 	DWORD rules = 0;
 	BOOL known = g_rulesGet && g_rulesGet(&rules);
-	fprintf(f, "game fixes in this game (the host decides): %s", !g_rulesGet ? "none (not our dplayx.dll: the original rules)" : !known ? "none (no rules from the host: the original rules)" : rules ? "" : "none (the original rules)");
+	fprintf(f, "game fixes in this game (the host decides): %s", !g_rulesGet ? "none (not our dplayx.dll: the original rules)" : !known ? "none (no rules from the host: the original rules)" : rules & RU_FIX_MASK ? "" : "none (the original rules)");
 	for (int r = 0; known && r < RU_COUNT; r++) if (rules >> r & 1) fprintf(f, "%s%s", rules & ((1u << r) - 1) ? ", " : "", kRuleName[r]);
 	fprintf(f, " (HostOffersFixes=%d)\n", g_mpOffer);
+	char bc[160];
+	bc_describe(bc, sizeof bc, known, rules, g_battleControls);
+	fprintf(f, "battle controls in this game (the host decides): %s (BattleControls=%s HostBattleControls=%s)\n", bc,
+		kBcName[g_battleControls], kBcHostName[g_hostBattleControls]);
 	fprintf(f, "  MopUpFix=%d CastleCapFix=%d WheatFix=%d SiegeGarrisonFix=%d RunInBackground=%d\n",
 		g_fixMopUp, g_fixCastleCap, g_fixWheat, g_fixSiegeGarrison, g_runBackground);
 	fprintf(f, "this player: %d; game speed %d\n\n", *(int *)0x0057c8cc, *(int *)0x0053f230);
@@ -16926,6 +17057,13 @@ static void install_game_fixes(void)
 	g_runBackground = GetPrivateProfileIntA("Game", "RunInBackground", 2, g_iniPath);
 	// a new key: 1.6.0's ini had MultiplayerFixes=0 (off in multiplayer), and an update keeps the player's ini
 	g_mpOffer = GetPrivateProfileIntA("Game", "HostOffersFixes", 1, g_iniPath) != 0;
+	char bcs[32];
+	GetPrivateProfileStringA("Game", "BattleControls", "Classic", bcs, sizeof bcs, g_iniPath);
+	g_battleControls = bc_parse(bcs);
+	GetPrivateProfileStringA("Game", "HostBattleControls", "Any", bcs, sizeof bcs, g_iniPath);
+	g_hostBattleControls = bc_parse_host(bcs);
+	logf_("battle controls %s; when hosting a multiplayer game: %s", kBcName[g_battleControls],
+		g_hostBattleControls == BC_HOST_ANY ? "each player's own" : g_hostBattleControls == BC_HOST_CLASSIC ? "Classic for everyone" : "Modern for everyone");
 	g_fixWheat =GetPrivateProfileIntA("Game", "WheatFix", 1, g_iniPath) != 0;
 	static const BYTE kWheatPrologue[] = { 0x55, 0x8B, 0xEC, 0x83, 0xEC, 0x08 }; // push ebp; mov ebp,esp; sub esp,8
 	g_canWheat = hook_code((BYTE *)0x0044d281, kWheatPrologue, sizeof kWheatPrologue, h_wheat_scale, &o_wheat_scale);
