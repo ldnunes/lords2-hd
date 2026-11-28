@@ -65,11 +65,11 @@ TEST(armybar_one_card_per_group_of_your_side)
 
 TEST(armybar_card_says_what_the_group_does)
 {
-	CHECK_EQ(ab_card_state(4, 0, 0, 0), AB_IDLE);
-	CHECK_EQ(ab_card_state(4, 1, 4, 4), AB_FIGHTING);   // one man in melee: the group fights
-	CHECK_EQ(ab_card_state(4, 0, 2, 1), AB_MOVING);     // half or more walking
-	CHECK_EQ(ab_card_state(4, 0, 1, 1), AB_SHOOTING);   // a straggler walks while the rest shoot
-	CHECK_EQ(ab_card_state(4, 0, 1, 0), AB_MOVING);
+	CHECK_EQ(ab_card_state(4, 0, 0, 0, 0), AB_IDLE);
+	CHECK_EQ(ab_card_state(4, 1, 4, 4, 0), AB_FIGHTING);   // one man in melee: the group fights
+	CHECK_EQ(ab_card_state(4, 0, 2, 1, 0), AB_MOVING);     // half or more walking
+	CHECK_EQ(ab_card_state(4, 0, 1, 1, 0), AB_SHOOTING);   // a straggler walks while the rest shoot
+	CHECK_EQ(ab_card_state(4, 0, 1, 0, 0), AB_MOVING);
 	// from the figures: marching, chasing and waiting to step are moving; a shot in the last 120 steps is shooting
 	static ab_fig f[81];
 	ab_card c[AB_MAX];
@@ -85,6 +85,44 @@ TEST(armybar_card_says_what_the_group_does)
 	CHECK_EQ(c[3].state, AB_IDLE); CHECK_EQ(c[4].state, AB_SHOOTING);
 }
 
+
+TEST(armybar_digging_mixed_names_and_keys)
+{
+	CHECK_EQ(ab_card_state(4, 0, 1, 0, 2), AB_DIGGING);   // half or more at the moat
+	CHECK_EQ(ab_card_state(4, 1, 0, 0, 4), AB_FIGHTING);  // a fight first
+	CHECK_EQ(ab_card_state(4, 0, 0, 1, 1), AB_SHOOTING);
+	for (int k = 0; k < 10; k++) memset(BC_STORED(k), 0, 0x18);
+	for (int i = 1; i < 0x51; i++) FIG(i)[0x2c] = 0;
+	t_ab_fig(1, 1, 0, 1, 20, 9);                         // peasants at the moat
+	t_ab_fig(2, 1, 0, 1, 20, ST_WAIT); FIG(2)[0x2f] = 9; // waiting to step, from digging
+	t_ab_fig(3, 1, 2, 2, 30, ST_IDLE); t_ab_fig(4, 1, 3, 2, 32, ST_IDLE);    // swords and maces
+	t_ab_fig(5, 1, 0, 3, 5, ST_IDLE); t_ab_fig(6, 1, 3, 3, 5, ST_IDLE); t_ab_fig(7, 1, 6, 3, 5, ST_IDLE);   // three kinds
+	t_ab_fig(8, 1, 3, 4, 30, ST_IDLE);
+	// stored selections: key 1 holds group 1; key 2 groups 2 and 4 (as Ctrl+2 after selecting both); key 3 only half of group 3
+	BYTE *s = BC_STORED(0); s[0] = 0x03; s[0x0a] = 1;
+	s = BC_STORED(1); s[0] = (BYTE)(0x04 | 0x08 | 0x80); s[0x0a] = 1;
+	s = BC_STORED(2); s[0] = 0x10; s[0x0a] = 1;
+	s = BC_STORED(4); s[0] = 0x01;                       // not in use: no key
+	static ab_fig f[81];
+	ab_card c[AB_MAX];
+	ab_take(f, 1);
+	int n = ab_cards(NULL, f, 1, c, AB_MAX);
+	REQUIRE(n == 4);
+	CHECK_EQ(c[0].state, AB_DIGGING); CHECK_EQ(c[0].key, 1);
+	CHECK_EQ(c[1].mixed, 2); CHECK_EQ(c[1].kind, 3); CHECK_EQ(c[1].kind2, 2); CHECK_EQ(c[1].key, 2);
+	CHECK_EQ(c[2].mixed, 3); CHECK_EQ(c[2].key, 0);
+	CHECK_EQ(c[3].mixed, 0); CHECK_EQ(c[3].kind2, -1); CHECK_EQ(c[3].key, 2);
+	char name[40];
+	ab_card_name(&c[0], name, sizeof name); CHECK(!strcmp(name, "Peasants"));
+	ab_card_name(&c[1], name, sizeof name); CHECK(!strcmp(name, "Swords + maces"));
+	ab_card_name(&c[2], name, sizeof name); CHECK(!strcmp(name, "Mixed"));
+	FIG(2)[0x2f] = 5;                                    // waiting, but not from digging: walking
+	t_ab_fig(1, 1, 0, 1, 20, ST_MARCH);
+	ab_take(f, 1);
+	ab_cards(NULL, f, 1, c, AB_MAX);
+	CHECK_EQ(c[0].state, AB_MOVING);
+	for (int k = 0; k < 10; k++) memset(BC_STORED(k), 0, 0x18);
+}
 TEST(armybar_full_strength_keeps_the_fallen_until_the_group_is_gone)
 {
 	static ab_track t;
