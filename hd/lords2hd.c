@@ -7781,6 +7781,7 @@ static void client_to_game_(int *x, int *y, const int *x0, const int *y0)
 static int g_fakeEdge;
 static volatile int g_testMopUp;   // remote testing: run Mop-Up for this side at the next battle step
 static volatile int g_testOrder;   // remote testing: march every human group to a cell
+static volatile int g_testArmy;    // remote testing: all of side 1's soldiers selected as one group, sent to a cell
 static LRESULT remote_message(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 {
 	int n = msg - WM_REMOTE;
@@ -7887,6 +7888,10 @@ static LRESULT remote_message(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 	}
 	if (n == 26) { // testing: order every human group to march to cell (x = low word, y = high word of w)
 		g_testOrder = (int)wp | 0x40000000;
+		return 0;
+	}
+	if (n == 30) { // testing: select all your soldiers as one group and order it to cell (x = low word, y = high word of w)
+		g_testArmy = (int)wp | 0x40000000;
 		return 0;
 	}
 	if (n == 27) { // testing: the wheel turned w notches (+ in, - out) over client point x, y of l
@@ -12765,7 +12770,7 @@ static int __cdecl h_swapq(void)
 	return r;
 }
 
-static int __cdecl h_mover(int p1)
+static int mover_jit(int p1)   // JitterFix's part of the mover hook (h_mover below)
 {
 	int me = FIG_CUR;
 	if (!fix_on(g_fixJitter) || me < 1 || me > 0x50) return o_mover(p1);
@@ -12936,6 +12941,247 @@ static int __cdecl h_mover(int p1)
 		}
 	}
 	return r;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Group speed ([Game] GroupSpeed=1) and waits after chokes ([Game] ChokeWait=1): 1.8.0 A4 and A5. Both off by
+// default (they change how battles play), single player only, both sides, decided at a battle's start.
+// A unit's speed is its move delay +0x189: the mover FUN_0048f1dd moves it 2 sixteenths of a cell (+0x32, the
+// cell is reached at 17) every delay + 1 calls (+0x33 counts them), so a cell takes 8 x (delay + 1) logic steps:
+// knights and maces 0-1, peasants, archers and crossbowmen 2, swordsmen 3, pikemen 4. A group sent off together
+// strung out by speed, its knights far ahead of its pikemen.
+// Group speed: each logic step, for each group with two or more units on a march (state 3, or waiting in state
+// 1 to march on), the pace is its slowest unit's (the largest delay), and each unit's way left (its waypoints,
+// else the straight line to its place) is held against the group's middle one (the median):
+// - more than GS_BEHIND cells behind: its own speed, to catch up (only a faster unit gains on the others);
+// - more than GS_AHEAD cells in front: half the group's pace, so the rest close up (it never stops: nothing
+//   waits for ever on a unit that can't come);
+// - otherwise the group's pace.
+// A unit that hasn't moved for 2 s on its march (blocked, or waiting after a choke) counts for neither the pace
+// nor the middle. The delay is changed only for the mover's call on a marching unit and put back right after
+// it, so the game's other readers (and the patch's own) see the unit's own; chasing and fighting units, and
+// siege engines, walk at their own speed.
+// Choke waits: the choke map marks every open cell (none of the flags 0x10, 0x80, 0x40, 0x08) whose open run
+// across it along a row, a column or a diagonal is CW_WIDTH cells or less (the field's edge closes it too):
+// bridges, gates, gaps in a forest or a wall; rebuilt every second (gates and walls change in sieges). A
+// marching unit that walks through CW_MINRUN or more such cells in a row and steps out onto open ground has
+// come through a choke there. CW_CLEAR cells past it (the way out stays free for the rest) it waits at a cell
+// centre (state 1, as JitterFix's waits) until 3/4 of its group's units near it (CW_NEAR cells of the exit) that
+// are marching or through have come through the same choke (an exit within CW_SAME cells); then that front goes
+// on. It doesn't wait with an enemy within CW_ENEMY cells, within 2 cells of its own place, after a new order
+// (its place moved more than 4 cells), when none of its group has come through that choke for CW_STALL steps
+// (5 s: the rest are stuck, or went another way), or longer than CW_MAX steps (30 s) after it came through.
+#define GS_BEHIND 2
+#define GS_AHEAD 3
+#define GS_STUCK 164
+#define CW_WIDTH 4
+#define CW_MINRUN 2
+#define CW_CLEAR 3
+#define CW_SAME 6
+#define CW_NEAR 16
+#define CW_ENEMY 6
+#define CW_STALL 410
+#define CW_MAX 2460
+#define GS_MARCHING(f) ((f)[0x31] == 3 || ((f)[0x31] == 1 && (f)[0x2f] == 3))
+static BOOL g_fixGroupSpeed, g_fixChokeWait, g_gsOn, g_cwOn;
+static signed char g_gsEff[81];        // this step's delay for each marching unit, -1 its own
+static unsigned g_gsMoveT[81];         // the step it last moved on its march (or wasn't marching)
+static short g_gsPX[81], g_gsPY[81];
+static int g_gsSlowed, g_gsHurried, g_gsHalf;   // unit-steps, for the battle log's second
+static BYTE g_cwNarrow[6400];
+static BYTE g_cwRun[81], g_cwThrough[81], g_cwReleased[81];
+static short g_cwPX[81], g_cwPY[81], g_cwEX[81], g_cwEY[81], g_cwDX[81], g_cwDY[81];
+static unsigned g_cwExitT[81];
+static int g_cwWaits, g_cwReleases, g_cwTimeouts, g_cwExits;   // for the battle log's second
+
+static BOOL gs_member(int i) { BYTE *f = FIG(i); return f[0x2c] && f[0x31] != 2 && f[0x12] < 7; }
+
+static int gs_left(int i)   // cells left to walk to its place: the route's, else the straight line's
+{
+	BYTE *f = FIG(i);
+	int gx = FIG_S(i, 0x24), gy = FIG_S(i, 0x26);
+	short left = FIG_S(i, 0x36);
+	if (f[0x164] && left >= 1 && left <= 150) return left + max(abs(f[0x38] - gx), abs(f[0x39] - gy));   // (entry 0: its last cell)
+	return max(abs(FIG_S(i, 0x20) - gx), abs(FIG_S(i, 0x22) - gy));
+}
+
+static void gs_track(void)   // when each unit last moved on its march
+{
+	for (int i = 1; i < 0x51; i++) {
+		BYTE *f = FIG(i);
+		short x = FIG_S(i, 0x20), y = FIG_S(i, 0x22);
+		if (!f[0x2c] || x != g_gsPX[i] || y != g_gsPY[i] || !GS_MARCHING(f)) g_gsMoveT[i] = g_btick;
+		g_gsPX[i] = x; g_gsPY[i] = y;
+	}
+}
+
+static void gs_step(void)
+{
+	static int mem[81], left[81], sorted[81];
+	memset(g_gsEff, 0xff, sizeof g_gsEff);
+	for (int g = 0; g < 0x51; g++) {
+		int n = 0, pace = -1;
+		for (int i = 1; i < 0x51; i++) {
+			BYTE *f = FIG(i);
+			if (!gs_member(i) || FIG_S(i, 0x178) != g || !GS_MARCHING(f) || g_btick - g_gsMoveT[i] > GS_STUCK) continue;
+			mem[n] = i; left[n] = gs_left(i); n++;
+			if (f[0x189] > pace) pace = f[0x189];
+		}
+		if (n < 2) continue;
+		for (int k = 0; k < n; k++) {   // (insertion sort: the middle one)
+			int v = left[k], j = k;
+			while (j > 0 && sorted[j - 1] > v) { sorted[j] = sorted[j - 1]; j--; }
+			sorted[j] = v;
+		}
+		int mid = sorted[(n - 1) / 2];
+		for (int k = 0; k < n; k++) {
+			int i = mem[k], own = FIG(i)[0x189], e = pace;
+			if (left[k] > mid + GS_BEHIND) { e = own; if (own < pace) g_gsHurried++; }
+			else if (left[k] < mid - GS_AHEAD) { e = 2 * pace + 1; g_gsHalf++; }
+			else if (own < pace) g_gsSlowed++;
+			if (e != own) g_gsEff[i] = (signed char)e;
+		}
+	}
+}
+
+static BOOL cw_open(int x, int y) { return x >= 0 && x < 80 && y >= 0 && y < 80 && !(BCELL(x, y)[1] & (0x90 | 0x40 | 0x08)); }
+
+static void cw_map(void)
+{
+	static const int ddx[4] = { 1, 0, 1, 1 }, ddy[4] = { 0, 1, 1, -1 };
+	for (int y = 0; y < 80; y++) for (int x = 0; x < 80; x++) {
+		BYTE narrow = 0;
+		if (cw_open(x, y)) for (int d = 0; d < 4 && !narrow; d++) {
+			int run = 1, k;
+			BOOL edge = FALSE;   // (the edge closes a row or a column, not a diagonal: the field's corners aren't chokes)
+			for (k = 1; k <= CW_WIDTH && cw_open(x + k * ddx[d], y + k * ddy[d]); k++) run++;
+			if (k <= CW_WIDTH && (x + k * ddx[d] < 0 || x + k * ddx[d] > 79 || y + k * ddy[d] < 0 || y + k * ddy[d] > 79)) edge = TRUE;
+			for (k = 1; k <= CW_WIDTH && cw_open(x - k * ddx[d], y - k * ddy[d]); k++) run++;
+			if (k <= CW_WIDTH && (x - k * ddx[d] < 0 || x - k * ddx[d] > 79 || y - k * ddy[d] < 0 || y - k * ddy[d] > 79)) edge = TRUE;
+			if (run <= CW_WIDTH && !(edge && ddx[d] && ddy[d])) narrow = 1;
+		}
+		g_cwNarrow[y * 80 + x] = narrow;
+	}
+}
+
+static void cw_step(void)   // who came through a choke this step
+{
+	if (g_btick % 82 == 0) cw_map();
+	for (int i = 1; i < 0x51; i++) {
+		BYTE *f = FIG(i);
+		if (!gs_member(i)) { g_cwRun[i] = 0; g_cwThrough[i] = 0; g_cwPX[i] = -1; continue; }
+		short x = FIG_S(i, 0x20), y = FIG_S(i, 0x22);
+		if (x == g_cwPX[i] && y == g_cwPY[i]) continue;
+		g_cwPX[i] = x; g_cwPY[i] = y;
+		if (x < 0 || x > 79 || y < 0 || y > 79) continue;
+		if (g_cwNarrow[y * 80 + x]) {
+			if (g_cwRun[i] < 255) g_cwRun[i]++;
+			if (g_cwRun[i] >= CW_MINRUN) g_cwThrough[i] = 0;   // in the next choke: the last one is behind it
+			continue;
+		}
+		if (g_cwRun[i] >= CW_MINRUN && GS_MARCHING(f)) {
+			g_cwThrough[i] = 1; g_cwReleased[i] = 0;
+			g_cwEX[i] = x; g_cwEY[i] = y; g_cwDX[i] = FIG_S(i, 0x24); g_cwDY[i] = FIG_S(i, 0x26);
+			g_cwExitT[i] = g_btick;
+			g_cwExits++;
+			if (g_blog && g_battleLog >= 1) blog("choke: fig %d (group %d) through at %d,%d after %d narrow cells", i, FIG_S(i, 0x178), x, y, g_cwRun[i]);
+		}
+		g_cwRun[i] = 0;
+	}
+}
+
+static void cw_release(int me, const char *why, int thr, int total)
+{
+	int g = FIG_S(me, 0x178), n = 0;
+	for (int i = 1; i < 0x51; i++)
+		if (g_cwThrough[i] && !g_cwReleased[i] && FIG(i)[0x2c] && FIG_S(i, 0x178) == g && cheb(g_cwEX[i], g_cwEY[i], g_cwEX[me], g_cwEY[me]) <= CW_SAME)
+			g_cwReleased[i] = 1, n++;
+	g_cwReleased[me] = 1;
+	g_cwReleases++;
+	if (g_blog && g_battleLog >= 1) blog("choke: group %d goes on from %d,%d (%s, %d of %d through, %d released)", g, g_cwEX[me], g_cwEY[me], why, thr, total, n);
+}
+
+// TRUE: the unit (marching, at a cell centre, through a choke) waits for its group
+static BOOL cw_should_wait(int me)
+{
+	BYTE *f = FIG(me);
+	int x = FIG_S(me, 0x20), y = FIG_S(me, 0x22), gx = FIG_S(me, 0x24), gy = FIG_S(me, 0x26);
+	if (abs(gx - g_cwDX[me]) > 4 || abs(gy - g_cwDY[me]) > 4) { g_cwThrough[me] = 0; return FALSE; }   // a new order
+	if (cheb(x, y, g_cwEX[me], g_cwEY[me]) < CW_CLEAR || cheb(x, y, gx, gy) <= 2) return FALSE;
+	int g = FIG_S(me, 0x178), total = 0, thr = 0;
+	unsigned last = g_cwExitT[me];   // the last groupmate through
+	for (int i = 1; i < 0x51; i++) {
+		if (!gs_member(i) || FIG_S(i, 0x178) != g) continue;
+		if (g_cwThrough[i] && cheb(g_cwEX[i], g_cwEY[i], g_cwEX[me], g_cwEY[me]) <= CW_SAME) {
+			thr++, total++;
+			if (g_cwExitT[i] > last) last = g_cwExitT[i];
+		}
+		else if (GS_MARCHING(FIG(i)) && cheb(FIG_S(i, 0x20), FIG_S(i, 0x22), g_cwEX[me], g_cwEY[me]) <= CW_NEAR) total++;
+	}
+	if (g_btick - last > CW_STALL) { g_cwTimeouts++; cw_release(me, "none through for 5 s", thr, total); return FALSE; }
+	if (g_btick - g_cwExitT[me] > CW_MAX) { g_cwTimeouts++; cw_release(me, "waited 30 s", thr, total); return FALSE; }
+	for (int e = 1; e < 0x51; e++) {
+		BYTE *o = FIG(e);
+		if (o[0x2c] && o[0x2c] != f[0x2c] && o[0x31] != 2 && cheb(FIG_S(e, 0x20), FIG_S(e, 0x22), x, y) <= CW_ENEMY) {
+			cw_release(me, "enemy near", thr, total);
+			return FALSE;
+		}
+	}
+	if (thr * 4 >= total * 3) { cw_release(me, "3/4 through", thr, total); return FALSE; }
+	return TRUE;
+}
+
+static BOOL cw_hold(int me)
+{
+	BYTE *f = FIG(me);
+	if (!g_cwThrough[me] || g_cwReleased[me]) return FALSE;
+	// (this call's walk into the cell first, exactly as the mover's own first part, so the check is at the centre)
+	if (!(f[0x34] & 1) && (signed char)(BYTE)(f[0x33] + 1) > (int)f[0x189] && (signed char)(BYTE)(f[0x32] + 2) >= 0x11) {
+		f[0x35] = 1; f[0x33] = 0; f[0x32] = 0; f[0x34] |= 1;
+	}
+	if (!(f[0x34] & 1) || !cw_should_wait(me)) return FALSE;
+	f[0x2f] = 3; f[0x31] = 1; f[0x30] = 2;   // counted down one step in four: ~8 steps, then it asks again
+	g_cwWaits++;
+	return TRUE;
+}
+
+static int __cdecl h_mover(int p1)
+{
+	int me = FIG_CUR;
+	if ((!g_gsOn && !g_cwOn) || me < 1 || me > 0x50 || p1 == 1 || !FIG(me)[0x2c] || FIG(me)[0x31] != 3) return mover_jit(p1);
+	BYTE *f = FIG(me), own = f[0x189];
+	BOOL paced = g_gsOn && g_gsEff[me] >= 0;
+	if (paced) f[0x189] = (BYTE)g_gsEff[me];
+	int r = g_cwOn && cw_hold(me) ? 1 : mover_jit(p1);
+	if (paced) f[0x189] = own;
+	return r;
+}
+
+// The battle log, once a second: how strung out the marching groups are (the longer side of the box round each
+// group's marching units) and what the two did.
+static void gs_log_second(void)
+{
+	int groups = 0, sum = 0, worst = 0;
+	for (int g = 0; g < 0x51; g++) {
+		int n = 0, minx = 99, maxx = -1, miny = 99, maxy = -1;
+		for (int i = 1; i < 0x51; i++) {
+			if (!gs_member(i) || FIG_S(i, 0x178) != g || !GS_MARCHING(FIG(i))) continue;
+			int x = FIG_S(i, 0x20), y = FIG_S(i, 0x22);
+			n++;
+			if (x < minx) minx = x;
+			if (x > maxx) maxx = x;
+			if (y < miny) miny = y;
+			if (y > maxy) maxy = y;
+		}
+		if (n < 2) continue;
+		int s = max(maxx - minx, maxy - miny);
+		groups++; sum += s;
+		if (s > worst) worst = s;
+	}
+	blog("march spread: groups %d, mean %.1f, max %d | pace slowed %d half %d hurried %d | chokes through %d waits %d released %d timeouts %d",
+		groups, groups ? (double)sum / groups : 0.0, worst, g_gsSlowed, g_gsHalf, g_gsHurried, g_cwExits, g_cwWaits, g_cwReleases, g_cwTimeouts);
+	g_gsSlowed = g_gsHalf = g_gsHurried = 0;
+	g_cwExits = g_cwWaits = g_cwReleases = g_cwTimeouts = 0;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -14863,6 +15109,13 @@ static void battle_reset(void)
 	memset(g_jGoT, 0, sizeof g_jGoT); memset(g_jHoldB, 0, sizeof g_jHoldB); memset(g_jSwapOkUntil, 0, sizeof g_jSwapOkUntil);
 	memset(g_cSince, 0, sizeof g_cSince); memset(g_cAvoidUntil, 0, sizeof g_cAvoidUntil);
 	memset(g_cBest, 0, sizeof g_cBest); memset(g_cTarget, 0, sizeof g_cTarget); memset(g_cAvoid, 0, sizeof g_cAvoid);
+	g_gsOn = fix_on(g_fixGroupSpeed) && o_mover; g_cwOn = fix_on(g_fixChokeWait) && o_mover;
+	memset(g_gsEff, 0xff, sizeof g_gsEff); memset(g_gsMoveT, 0, sizeof g_gsMoveT);
+	memset(g_gsPX, 0xff, sizeof g_gsPX); memset(g_gsPY, 0xff, sizeof g_gsPY);
+	memset(g_cwNarrow, 0, sizeof g_cwNarrow); memset(g_cwRun, 0, sizeof g_cwRun); memset(g_cwThrough, 0, sizeof g_cwThrough);
+	memset(g_cwReleased, 0, sizeof g_cwReleased); memset(g_cwExitT, 0, sizeof g_cwExitT);
+	memset(g_cwPX, 0xff, sizeof g_cwPX); memset(g_cwPY, 0xff, sizeof g_cwPY);
+	g_gsSlowed = g_gsHalf = g_gsHurried = 0; g_cwExits = g_cwWaits = g_cwReleases = g_cwTimeouts = 0;
 }
 
 static void __cdecl h_fig_loop(void)
@@ -14888,6 +15141,23 @@ static void __cdecl h_fig_loop(void)
 				if (g_blog) blog("TEST: group %d ordered to %d,%d", g, x, y);
 			}
 	}
+	if (g_testArmy && g_remote) {   // as a box round your whole army and a click: the game's selection makes it one group
+		int x = g_testArmy & 0xffff, y = (g_testArmy >> 16) & 0x3fff, n = 0, first = 0;
+		g_testArmy = 0;
+		for (int i = 1; i < 0x51; i++) {
+			BYTE *f = FIG(i);
+			BOOL pick = f[0x2c] == 1 && f[0x31] != 2 && f[0x12] < 7;
+			if (pick) { n++; if (!first) first = i; }
+			if (pick) f[0x09] = 1;
+			else if (f[0x09] == 1) f[0x09] = 0;
+		}
+		if (first) {
+			((void (__cdecl *)(unsigned))0x00478987)(1);
+			int g = FIG_S(first, 0x178);
+			((void (__cdecl *)(int, int, int, int, int, int))0x00479e90)(g, x, y, 0, 0, 0);
+			if (g_blog) blog("TEST: side 1's %d soldiers made group %d, ordered to %d,%d", n, g, x, y);
+		}
+	}
 	LARGE_INTEGER c0, c1;
 	QueryPerformanceCounter(&c0);
 	g_dmFullThisStep = 0;
@@ -14897,6 +15167,11 @@ static void __cdecl h_fig_loop(void)
 			if (x != g_jPosX[i] || y != g_jPosY[i]) { g_jPosX[i] = x; g_jPosY[i] = y; g_jPosT[i] = g_btick; }
 		}
 	if (fix_on(g_fixGroupMove)) gr_step();
+	if (g_gsOn || g_cwOn) {
+		gs_track();
+		if (g_gsOn) gs_step();
+		if (g_cwOn) cw_step();
+	}
 	fire_step();
 	ai_assault_step();
 	o_fig_loop();
@@ -14996,7 +15271,7 @@ static void __cdecl h_fig_loop(void)
 		}
 	}
 	memcpy(g_snap, n, sizeof n);
-	if (g_btick - g_bsecTick >= 82) { g_bsecTick = g_btick; battle_second(n); }
+	if (g_btick - g_bsecTick >= 82) { g_bsecTick = g_btick; battle_second(n); gs_log_second(); }
 }
 
 // AI castle cap. A computer lord's building step (FUN_0049edc7(player)) starts a castle
@@ -15547,11 +15822,13 @@ static void install_game_fixes(void)
 	g_fixPathCounters = GetPrivateProfileIntA("Game", "PathCountersFix", 1, g_iniPath) != 0;
 	logf_("path counters fix %s", g_fixPathCounters ? "on" : "off");
 	g_fixAStar = GetPrivateProfileIntA("Game", "PathAStar", 1, g_iniPath) != 0;
+	g_fixGroupSpeed = GetPrivateProfileIntA("Game", "GroupSpeed", 0, g_iniPath) != 0;
+	g_fixChokeWait = GetPrivateProfileIntA("Game", "ChokeWait", 0, g_iniPath) != 0;
 	g_aiLevelSet = GetPrivateProfileIntA("Game", "BattleAI", 0, g_iniPath);
 	if (g_aiLevelSet < 0 || g_aiLevelSet >= AI_LEVELS) g_aiLevelSet = 0;
 	g_aiParts = GetPrivateProfileIntA("Debug", "AiParts", AI_ALL, g_iniPath);
 	BOOL figLoop = FALSE;
-	if (g_battleLog || g_fixJitter || g_fixMopUp || g_fixEngage || g_fixGroupMove || g_fixAStar || g_aiLevelSet) {
+	if (g_battleLog || g_fixJitter || g_fixMopUp || g_fixEngage || g_fixGroupMove || g_fixAStar || g_aiLevelSet || g_fixGroupSpeed || g_fixChokeWait) {
 		static const BYTE kFigLoop[] = { 0x55, 0x8B, 0xEC, 0x83, 0xEC, 0x04 };  // push ebp; mov ebp,esp; sub esp,4
 		figLoop = hook_code((BYTE *)0x004822ed, kFigLoop, sizeof kFigLoop, h_fig_loop, &o_fig_loop);
 	}
@@ -15571,15 +15848,20 @@ static void install_game_fixes(void)
 		g_aStarCheck = g_fixAStar && GetPrivateProfileIntA("Debug", "AStarCheck", 0, g_iniPath) != 0;
 		if (g_aStarCheck) logf_("A* check on: the game's own search runs after each, for comparison");
 	}
-	if (g_fixJitter) {
+	if (g_fixJitter || g_fixGroupSpeed || g_fixChokeWait) {   // (the mover hook: JitterFix, GroupSpeed, ChokeWait)
 		static const BYTE kMover[] = { 0x55, 0x8B, 0xEC, 0x83, 0xEC, 0x0C };   // push ebp; mov ebp,esp; sub esp,0Ch
 		static const BYTE kSwapQ[] = { 0x55, 0x8B, 0xEC, 0x83, 0xEC, 0x14 };   // push ebp; mov ebp,esp; sub esp,14h
-		if (!figLoop || !hook_code((BYTE *)0x0048f1dd, kMover, sizeof kMover, h_mover, &o_mover) ||
-			!hook_code((BYTE *)0x0049005f, kSwapQ, sizeof kSwapQ, h_swapq, &o_swapq) ||
-			!hook_code((BYTE *)0x00482f91, (const BYTE[]){ 0x55, 0x8B, 0xEC, 0x53, 0x56, 0x57 }, 6, h_wait, &o_wait) ||
-			!hook_code((BYTE *)0x004972f9, (const BYTE[]){ 0x55, 0x8B, 0xEC, 0x83, 0xEC, 0x10 }, 6, h_adj_enemy, &o_adj_enemy))
-			g_fixJitter = FALSE;
-		logf_("jitter fix %s", g_fixJitter ? "on" : "off");
+		BOOL mover = figLoop && hook_code((BYTE *)0x0048f1dd, kMover, sizeof kMover, h_mover, &o_mover);
+		if (g_fixJitter) {
+			if (!mover || !hook_code((BYTE *)0x0049005f, kSwapQ, sizeof kSwapQ, h_swapq, &o_swapq) ||
+				!hook_code((BYTE *)0x00482f91, (const BYTE[]){ 0x55, 0x8B, 0xEC, 0x53, 0x56, 0x57 }, 6, h_wait, &o_wait) ||
+				!hook_code((BYTE *)0x004972f9, (const BYTE[]){ 0x55, 0x8B, 0xEC, 0x83, 0xEC, 0x10 }, 6, h_adj_enemy, &o_adj_enemy))
+				g_fixJitter = FALSE;
+			logf_("jitter fix %s", g_fixJitter ? "on" : "off");
+		}
+		if (!mover) g_fixGroupSpeed = g_fixChokeWait = FALSE;
+		if (g_fixGroupSpeed || g_fixChokeWait || !mover)
+			logf_("group speed %s, choke waits %s", g_fixGroupSpeed ? "on" : "off", g_fixChokeWait ? "on" : "off");
 	}
 	if (g_fixGroupMove) {
 		static const BYTE kSlot[] = { 0x55, 0x8B, 0xEC, 0x83, 0xEC, 0x04 };   // push ebp; mov ebp,esp; sub esp,4
