@@ -11279,6 +11279,10 @@ typedef struct { BYTE live, side, type, state, saved, wait, sub, face, frame, pa
 	short x, y, dx, dy, group, men, pathLeft; } fig_snap;
 static fig_snap g_snap[81];
 static unsigned g_btick, g_bsecTick;
+static unsigned g_bwSteps, g_bwFrames, g_bwBlips;   // (battle log: waiting pictures, battle_second)
+static BYTE g_bwState2[81];                          // each figure's state two snapshots back, and its cell then
+static short g_bwX2[81], g_bwY2[81];
+static void jq_log_second(void);
 static int g_bnum;
 static unsigned g_twitch[81], g_twitchSec[81], g_traceUntil[81], g_idleSince[81], g_lastMove[81];
 static short g_prevX[81], g_prevY[81];
@@ -11552,6 +11556,8 @@ static void battle_second(const fig_snap *n)
 		for (int k = 0; k < 6; k++) h = (h ^ (unsigned)v[k]) * 16777619u;
 	}
 	blog("hash %08x", h);
+	blog("waiting pictures (battle so far): %u steps, picture changed %u, wake blips %u", g_bwSteps, g_bwFrames, g_bwBlips);
+	jq_log_second();
 	char tw[300] = "", *q = tw;
 	for (int i = 1; i < 0x51 && q < tw + sizeof tw - 12; i++) if (g_twitchSec[i]) q += sprintf(q, " %d:%u", i, g_twitchSec[i]);
 	blog("sec side%d %d side%d %d | moving %d waiting %d idle %d chasing %d melee %d | swaps %d edge-walks %d not-found %d dropped %d waits %d twitches %d held %d swaps-blocked %d targets %d woken %d gave-up %d engaged %d let-go %d resyncs %d support %d fire %d [%s] | groups%s",
@@ -12531,9 +12537,24 @@ static void __cdecl h_setup_call(void)
 // 2. Swaps (FUN_0049005f, your units only): two units could swap places, swap back and swap again every
 //    few steps. The same pair can't swap again within 48 steps; the blocked unit waits instead.
 // 3. A swapped unit was always sent marching (saved state 3); a chasing one now keeps chasing.
+// 8. The queue (bridges, gates, gaps). A held unit's wait ran out every 4-8 steps: it went back to walking
+//    for one step (the walk handler FUN_0048314e shows a walking picture before it calls the mover), the
+//    mover held it again, and the picture flipped between standing and walking (the 1.6.0 "flips between
+//    poses" report). After 10 such waits it gave up and searched again, also when the friend in front was
+//    itself only waiting in the same queue: a detour, or a step back. Now the wait handler (FUN_00482f91)
+//    keeps a held unit waiting for as long as its next cell holds a friend that is walking or queued, and
+//    looks again every step, so it walks on the step after the cell frees. It gives up (the old way out:
+//    waits at the limit, then a detour or the game's own handling) only behind a friend that stands
+//    (after ~1 s, as before), when the queue in front hasn't moved for 2 s, or when the friend in front
+//    waits for its own cell (head on: the swap or a detour gets them past each other).
+// 9. Swaps in a choke: a unit with no route swapped places with a waiting friend, so units queued on a
+//    bridge or a wall-walk were pushed back one by one. A waiting friend in a choke zone (narrow ground and
+//    the cells round it, gates, moats) isn't swapped, unless it waits for the asking unit's own cell.
 // Everything here only reads game state and the patch's own per-battle tables, reset when the game's
 // battle step counter (0x0057c998) starts again, so it gives the same result on every machine.
 #define JIT_MAX_WAITS 10
+#define JIT_QUEUE_STEPS 164   // 2 s: a queue in front that hasn't moved for this long is given up
+#define JIT_STAND_STEPS 80    // ~1 s behind a friend that stands (the old 10 waits)
 static BOOL g_fixJitter;
 typedef int (__cdecl *mover_t)(int);
 static mover_t o_mover;
@@ -12550,10 +12571,168 @@ static unsigned g_jReplanT[81];
 static short g_jPrevX[81], g_jPrevY[81];
 static int g_jSwapB, g_jSwapPrev;
 static int g_lastStep = -1;
+typedef void (__cdecl *wait_t)(void);
+static wait_t o_wait;
+static BOOL g_jHold[81];                            // held by the queue rule (8), in the wait handler
+static unsigned g_jHoldT[81], g_jHoldLast[81];      // when the hold began; the last step it was looked at
+static short g_jPosX[81], g_jPosY[81];              // each figure's cell, and the step it last changed
+static unsigned g_jPosT[81];
+static BYTE g_jChoke[6400];                         // the choke zones (map_read): no swapping a waiting friend there
+static int g_jqOcc;                                 // jq_check: the friend in the way, and why it gave up
+static const char *g_jqWhy;
+static unsigned g_bqOurSteps, g_bqOurFrames, g_bqTimeouts, g_bqTimeoutsQueued, g_bqSwapNo,
+	g_bqGate, g_bqLongest, g_bqRehold;              // (battle log: the queue's counters for the whole battle)
+static unsigned g_jGoT[81];                         // let go because its next cell was free: when, where, its picture
+static short g_jGoX[81], g_jGoY[81];
+static BYTE g_jGoPic[81], g_jGoLook[81];
+static int g_jHoldB[81];                            // a swap refused (rule 9): the friend it waits behind, and its cell
+static short g_jHoldBX[81], g_jHoldBY[81];
+static unsigned g_jSwapOkUntil[81];                 // after giving up behind it: swapping allowed again until then
+enum { JQ_GO, JQ_KEEP, JQ_TIMEOUT };
+
+static BOOL jit_enemy_beside(int me, int x, int y)   // a live enemy next to it, on its level
+{
+	BYTE side = FIG(me)[0x2c], myh = BCELL(x, y)[4];
+	for (int dy = -1; dy <= 1; dy++) for (int dx = -1; dx <= 1; dx++) {
+		int ex = x + dx, ey = y + dy;
+		if ((!dx && !dy) || ex < 0 || ex > 79 || ey < 0 || ey > 79) continue;
+		int e = BCELL(ex, ey)[5];
+		if (e > 0 && e < 0x51 && FIG(e)[0x2c] && FIG(e)[0x2c] != side && FIG(e)[0x31] != 2 && BCELL(ex, ey)[4] == myh) return TRUE;
+	}
+	return FALSE;
+}
+static BOOL jq_next(int i, int *wx, int *wy)   // its route's next cell, when that is next to it
+{
+	BYTE *f = FIG(i);
+	short left = FIG_S(i, 0x36), x = FIG_S(i, 0x20), y = FIG_S(i, 0x22);
+	if (!f[0x164] || left < 1 || left > 150 || x < 0 || x > 79 || y < 0 || y > 79) return FALSE;
+	*wx = f[0x38 + 2 * (left - 1)]; *wy = f[0x39 + 2 * (left - 1)];
+	return *wx < 80 && *wy < 80 && max(abs(*wx - x), abs(*wy - y)) == 1;
+}
+static BOOL jq_holding(int i) { return i > 0 && i < 0x51 && g_jHold[i] && g_btick - g_jHoldLast[i] <= 1; }
+// A hold starts (in the mover). Let go last step because its next cell was free, but another unit took that
+// cell after it was looked at: this step the walk handler has already drawn it walking (FUN_0048314e draws
+// before it moves), so it gets the standing picture it had back (picture and look-around direction, +0x10 and
+// +0x0d: only the drawing reads them).
+static void jq_start(int me)
+{
+	BYTE *f = FIG(me);
+	if (g_jGoT[me] && g_btick - g_jGoT[me] == 1 && g_jGoX[me] == FIG_S(me, 0x20) && g_jGoY[me] == FIG_S(me, 0x22)) {
+		f[0x10] = g_jGoPic[me]; f[0x0d] = g_jGoLook[me];
+		g_bqRehold++;
+	}
+	g_jHold[me] = TRUE; g_jHoldT[me] = g_jHoldLast[me] = g_btick;
+	g_jHoldB[me] = 0;
+}
+// A swap with waiting friend b refused (rule 9): the unit (it has no route) waits behind b the same way, until b
+// leaves that cell or stops waiting (then the swap is asked again), or b hasn't moved for 2 s.
+static void jq_start_swap(int me, int b)
+{
+	jq_start(me);
+	g_jHoldB[me] = b; g_jHoldBX[me] = FIG_S(b, 0x20); g_jHoldBY[me] = FIG_S(b, 0x22);
+}
+static int jq_check_swap(int me)
+{
+	int b = g_jHoldB[me];
+	short bx = g_jHoldBX[me], by = g_jHoldBY[me];
+	g_jqOcc = b; g_jqWhy = "";
+	if (jit_enemy_beside(me, FIG_S(me, 0x20), FIG_S(me, 0x22)) || bx < 0 || bx > 79 || by < 0 || by > 79 ||
+		BCELL(bx, by)[5] != b || !FIG(b)[0x2c] || FIG(b)[0x31] != 1) return JQ_GO;
+	unsigned since = g_jHoldT[me] > g_jPosT[b] ? g_jHoldT[me] : g_jPosT[b];
+	if (g_btick - since < JIT_QUEUE_STEPS) return JQ_KEEP;
+	g_jqWhy = "the friend in front hasn't moved for 2 s (no swap)";
+	return JQ_TIMEOUT;
+}
+// A held unit, each step: go on (the cell is free, or the hold doesn't apply any more), keep waiting, or give up.
+static int jq_check(int me)
+{
+	BYTE *f = FIG(me);
+	short x = FIG_S(me, 0x20), y = FIG_S(me, 0x22);
+	int wx, wy, ox, oy;
+	if (g_jHoldB[me]) return jq_check_swap(me);
+	g_jqOcc = 0; g_jqWhy = "";
+	if (!(f[0x34] & 1) || !jq_next(me, &wx, &wy) || jit_enemy_beside(me, x, y)) return JQ_GO;
+	int occ = BCELL(wx, wy)[5];
+	if (occ < 1 || occ > 0x50 || occ == me || !FIG(occ)[0x2c] || FIG(occ)[0x2c] != f[0x2c] || FIG(occ)[0x31] == 2) return JQ_GO;
+	g_jqOcc = occ;
+	BYTE ost = FIG(occ)[0x31], osv = FIG(occ)[0x2f];
+	if (jq_holding(occ) && jq_next(occ, &ox, &oy) && ox == x && oy == y) { g_jqWhy = "it waits for this cell"; return JQ_TIMEOUT; }
+	if (ost == 3 || ost == 8 || (ost == 1 && (osv == 3 || osv == 8))) {   // walking, or queued itself
+		unsigned since = g_jHoldT[me] > g_jPosT[occ] ? g_jHoldT[me] : g_jPosT[occ];
+		if (g_btick - since < JIT_QUEUE_STEPS) return JQ_KEEP;
+		g_jqWhy = "the queue in front hasn't moved for 2 s";
+		return JQ_TIMEOUT;
+	}
+	if (g_btick - g_jHoldT[me] < JIT_STAND_STEPS) return JQ_KEEP;
+	g_jqWhy = "it stands";
+	return JQ_TIMEOUT;
+}
+// The wait state's handler FUN_00482f91 (stand picture; counts the wait down one step in four, then back to
+// the saved state). A unit held by rule 8 is looked at first: while it keeps waiting its count is set back
+// (to 2: a ranged unit shoots from a wait only over 5, as before), so it never has a walking step; when it
+// goes on, its wait ends now, as the game ends it.
+static void __cdecl h_wait(void)
+{
+	int me = FIG_CUR;
+	if (!fix_on(g_fixJitter) || me < 1 || me > 0x50 || !g_jHold[me]) { o_wait(); return; }
+	BYTE *f = FIG(me);
+	if (!jq_holding(me) || f[0x31] != 1) { g_jHold[me] = FALSE; o_wait(); return; }
+	g_jHoldLast[me] = g_btick;
+	int v = jq_check(me);
+	if (v == JQ_KEEP) {
+		f[0x30] = 2;
+		o_wait();
+		return;
+	}
+	o_wait();
+	g_jHold[me] = FALSE;
+	if (g_btick - g_jHoldT[me] > g_bqLongest) g_bqLongest = g_btick - g_jHoldT[me];
+	if (v == JQ_TIMEOUT) {
+		if (g_jHoldB[me]) g_jSwapOkUntil[me] = g_btick + 82;   // behind a refused swap: the swap is let through for 1 s
+		else g_jWaits[me] = JIT_MAX_WAITS;   // the old way out: a detour, or the game's own handling
+		g_bqTimeouts++;
+		BYTE ost = FIG(g_jqOcc)[0x31];
+		if (ost == 1) g_bqTimeoutsQueued++;
+		if (g_blog && g_battleLog >= 1) {
+			int wx = -1, wy = -1;
+			jq_next(me, &wx, &wy);
+			blog("held fig %d at %d,%d: next cell %d,%d has fig %d (wait %d) gives up after %u steps: %s (state %d)", me,
+				FIG_S(me, 0x20), FIG_S(me, 0x22), wx, wy, g_jqOcc, JIT_MAX_WAITS, g_btick - g_jHoldT[me], g_jqWhy, ost);
+		}
+	}
+	else { g_jGoT[me] = g_btick; g_jGoX[me] = FIG_S(me, 0x20); g_jGoY[me] = FIG_S(me, 0x22); g_jGoPic[me] = f[0x10]; g_jGoLook[me] = f[0x0d]; }
+	if (f[0x31] == 1 && f[0x2c]) {   // the game's own end of a wait (FUN_00482f91)
+		f[0x30] = 5; f[0x33] = 0; f[0x32] = 0;
+		f[0x31] = f[0x2f];
+		f[0x34] = (BYTE)((f[0x34] & 0xfd) | 1);
+	}
+}
+
+static void jq_log_second(void)   // (battle log, each second)
+{
+	if (!fix_on(g_fixJitter)) return;
+	for (int i = 1; i < 0x51; i++) if (jq_holding(i) && g_btick - g_jHoldT[i] > g_bqLongest) g_bqLongest = g_btick - g_jHoldT[i];
+	blog("queue (battle so far): held %u steps, picture changed %u | gave up %u (friend waiting %u) | swaps refused %u | gate goals %u | longest hold %u steps | held again at once %u",
+		g_bqOurSteps, g_bqOurFrames, g_bqTimeouts, g_bqTimeoutsQueued, g_bqSwapNo, g_bqGate, g_bqLongest, g_bqRehold);
+}
 
 static int __cdecl h_swapq(void)
 {
 	int me = FIG_CUR, b = *(int *)0x0052eff4;
+	// 9. a waiting friend in a choke stays in its place (unless it waits for this unit's cell: then swapping
+	// gets them both on)
+	if (fix_on(g_fixJitter) && me > 0 && me < 0x51 && b > 0 && b < 0x51 && FIG(b)[0x31] == 1) {
+		short mx = FIG_S(me, 0x20), my = FIG_S(me, 0x22), bx = FIG_S(b, 0x20), by = FIG_S(b, 0x22);
+		int ox, oy;
+		BOOL choke = (mx >= 0 && mx < 80 && my >= 0 && my < 80 && g_jChoke[my * 80 + mx]) ||
+			(bx >= 0 && bx < 80 && by >= 0 && by < 80 && g_jChoke[by * 80 + bx]);
+		if (choke && !(jq_holding(b) && jq_next(b, &ox, &oy) && ox == mx && oy == my) && !(g_jSwapOkUntil[me] > g_btick)) {
+			g_bswapsBlocked++; g_bqSwapNo++;
+			jq_start_swap(me, b);   // (the mover puts it in the wait state: it waits there without walking steps)
+			if (g_blog && g_battleLog >= 1) blog("swap refused fig %d at %d,%d: fig %d at %d,%d waits (saved %d) in a choke", me, mx, my, b, bx, by, FIG(b)[0x2f]);
+			return 0;
+		}
+	}
 	// neither unit may swap again within 64 steps of its last swap (three units could rotate places), and
 	// the same two not within 5 s (in a queue that can't move they swapped back each time the 64 ran out)
 	if (fix_on(g_fixJitter) && me > 0 && me < 0x51 && b > 0 && b < 0x51 &&
@@ -12583,11 +12762,52 @@ static int __cdecl h_swapq(void)
 	return r;
 }
 
+// 10. A gate cell out of reach as the goal (sieges: a unit sent onto its own gate, archers aiming at a unit on
+//     a gate). With no route the mover asks FUN_0047265d for the reached cell nearest the goal (rings round it,
+//     the lowest search distance first; 0 when the unit itself is in the first ring with one, then it waits
+//     and asks again later). It only takes cells at exactly the goal's height: next to a raised gate none
+//     qualify, so it sent the unit to a cell of that height several cells away; there the route ended, the
+//     unit walked straight back towards the gate, searched again and went back out (a defender at the
+//     palisade gate: 28 searches and the same walk out and back for the whole battle). For a gate goal a
+//     cell within one level of the gate counts too (one a unit could step to the gate from); the rest is the
+//     game's own rule, so a unit already nearest stays where it is.
+typedef int (__cdecl *reach_near_t)(int, int, int, int);
+static reach_near_t o_reach_near;
+static int __cdecl h_reach_near(int sx, int sy, int gx, int gy)
+{
+	if (!fix_on(g_fixJitter) || gx < 0 || gx > 79 || gy < 0 || gy > 79 || sx < 0 || sx > 79 || sy < 0 || sy > 79 ||
+		!(BCELL(gx, gy)[1] & 0x08))
+		return o_reach_near(sx, sy, gx, gy);
+	const short *field = (const short *)0x00504030;
+	const BYTE *ht = (const BYTE *)0x004f7d80;
+	int hg = ht[gy * 80 + gx], ds = max(abs(sx - gx), abs(sy - gy));
+	g_bqGate++;
+	for (int r = 0; r < 0x1e; r++) {
+		int best = -1, bv = 900;   // (the game's own bound on the distance)
+		for (int y = gy - r; y <= gy + r; y++) for (int x = gx - r; x <= gx + r; x++) {
+			if (x < 0 || x > 79 || y < 0 || y > 79 || max(abs(x - gx), abs(y - gy)) != r) continue;
+			int c = y * 80 + x, v = field[c];
+			if (v > 0 && v < bv && abs(ht[c] - hg) <= 1) { best = c; bv = v; }
+		}
+		BOOL here = ds <= r && abs(ht[sy * 80 + sx] - hg) <= 1;
+		if (best < 0 && !here) continue;
+		if (here || best == sy * 80 + sx) {   // it is as near as it gets: no new route (it waits, as the game)
+			if (g_blog && g_battleLog >= 1) blog("gate goal fig %d at %d,%d: gate %d,%d out of reach, already nearest", FIG_CUR, sx, sy, gx, gy);
+			return 0;
+		}
+		*(int *)0x00569570 = best % 80; *(int *)0x00569578 = best / 80;
+		if (g_blog && g_battleLog >= 1) blog("gate goal fig %d at %d,%d: gate %d,%d out of reach, goes to %d,%d", FIG_CUR, sx, sy, gx, gy, best % 80, best / 80);
+		return 1;
+	}
+	return 0;
+}
+
 static int __cdecl h_mover(int p1)
 {
 	int me = FIG_CUR;
 	if (!fix_on(g_fixJitter) || me < 1 || me > 0x50) return o_mover(p1);
 	BYTE *f = FIG(me);
+	g_jHold[me] = FALSE;   // walking: not held (a hold below starts a new one)
 	// The mover finishes the walk into a cell and picks the next step in the same call, so the checks below
 	// (which run at a cell centre) missed most arrivals. This call's last bit of walking is done here
 	// first, exactly as FUN_0048f1dd's own first part does it, and the checks see the unit at the centre.
@@ -12680,18 +12900,11 @@ static int __cdecl h_mover(int p1)
 			}
 		}
 		if (friendHere && walking && g_jWaits[me] < JIT_MAX_WAITS) {
-			BOOL enemy = FALSE;
-			BYTE myh = BCELL(x, y)[4];
-			for (int dy = -1; dy <= 1 && !enemy; dy++) for (int dx = -1; dx <= 1; dx++) {
-				int ex = x + dx, ey = y + dy;
-				if ((!dx && !dy) || ex < 0 || ex > 79 || ey < 0 || ey > 79) continue;
-				int e = BCELL(ex, ey)[5];
-				if (e > 0 && e < 0x51 && FIG(e)[0x2c] && FIG(e)[0x2c] != f[0x2c] && FIG(e)[0x31] != 2 && BCELL(ex, ey)[4] == myh) { enemy = TRUE; break; }
-			}
-			if (!enemy) {
+			if (!jit_enemy_beside(me, x, y)) {
 				g_jWaits[me]++;
 				f[0x2f] = 3; f[0x31] = 1;
-				f[0x30] = 1;   // counted down one step in four: ~4 steps
+				f[0x30] = 1;   // counted down one step in four: ~4 steps (then rule 8 looks at it every step)
+				jq_start(me);
 				g_bheld++;
 				if (g_blog && g_battleLog >= 1) blog("route wait fig %d at %d,%d: next cell %d,%d has walking fig %d (wait %d)", me, x, y, wx, wy, occ, g_jWaits[me]);
 				return 1;
@@ -12751,7 +12964,8 @@ static int __cdecl h_mover(int p1)
 			f[0x164] = 1;
 			FIG_S(me, 0x36) = left;
 			if (f[0x31] != 1) { f[0x2f] = f[0x31]; f[0x31] = 1; }
-			f[0x30] = 2;   // counted down one step in four: ~8 steps
+			f[0x30] = 2;   // counted down one step in four: ~8 steps (then rule 8 looks at it every step)
+			jq_start(me);
 			g_bheld++;
 			if (g_blog && g_battleLog >= 1) blog("held fig %d at %d,%d: next cell %d,%d has fig %d (wait %d)", me, x, y, wx, wy, occ,
 				g_jWaits[me]);
@@ -13916,6 +14130,15 @@ static void map_read(void)
 	g_ncross = 0;
 	memset(g_mapMark, 0, sizeof g_mapMark); memset(g_crossOf, 0, sizeof g_crossOf);
 	for (int c = 0; c < 6400; c++) narrow[c] = map_open(c) ? (BYTE)map_narrow(c % 80, c / 80) : 0;
+	// the jitter fix's choke zones (rule 9): narrow ground and 2 cells round it, gates and moats and 3 round them
+	memset(g_jChoke, 0, sizeof g_jChoke);
+	for (int c = 0; c < 6400; c++) {
+		int r = narrow[c] ? 2 : (BCELL(c % 80, c / 80)[1] & (0x08 | 0x20)) ? 3 : -1;
+		for (int dy = -r; dy <= r; dy++) for (int dx = -r; dx <= r; dx++) {
+			int x = c % 80 + dx, y = c / 80 + dy;
+			if (x >= 0 && x < 80 && y >= 0 && y < 80) g_jChoke[y * 80 + x] = 1;
+		}
+	}
 	for (int c0 = 0; c0 < 6400; c0++) {
 		if (!narrow[c0] || g_mapMark[c0]) continue;
 		// one crossing: the narrow cells touching this one
@@ -14516,6 +14739,8 @@ static void __cdecl h_route_search(int mode, int sx, int sy, int dx, int dy)
 static void battle_reset(void)
 {
 	g_btick = 0;
+	g_bwSteps = g_bwFrames = g_bwBlips = 0; memset(g_bwState2, 0, sizeof g_bwState2);
+	memset(g_bwX2, 0xff, sizeof g_bwX2); memset(g_bwY2, 0xff, sizeof g_bwY2);
 	if (!pathcounters_apply(fix_on(g_fixPathCounters)) && g_fixPathCounters) g_fixPathCounters = FALSE, logf_("path counters fix: not the code we know, off");
 	g_aStarOn = fix_on(g_fixAStar) && o_route_search;
 	g_ncross = 0; memset(g_asCross, 0, sizeof g_asCross); memset(g_asPhase, 0, sizeof g_asPhase); memset(g_asSince, 0, sizeof g_asSince); memset(g_asIn, 0, sizeof g_asIn);
@@ -14539,6 +14764,11 @@ static void battle_reset(void)
 	memset(g_jReplanT, 0, sizeof g_jReplanT);
 	memset(g_jLastMove, 0, sizeof g_jLastMove); memset(g_jPrevX, -1, sizeof g_jPrevX); memset(g_jPrevY, -1, sizeof g_jPrevY);
 	memset(g_jStillSince, 0, sizeof g_jStillSince); memset(g_jGaveWay, 0, sizeof g_jGaveWay);
+	memset(g_jHold, 0, sizeof g_jHold); memset(g_jHoldT, 0, sizeof g_jHoldT); memset(g_jHoldLast, 0, sizeof g_jHoldLast);
+	memset(g_jPosX, 0xff, sizeof g_jPosX); memset(g_jPosY, 0xff, sizeof g_jPosY); memset(g_jPosT, 0, sizeof g_jPosT);
+	memset(g_jChoke, 0, sizeof g_jChoke);   // (map_read marks them)
+	g_bqOurSteps = g_bqOurFrames = g_bqTimeouts = g_bqTimeoutsQueued = g_bqSwapNo = g_bqGate = g_bqLongest = g_bqRehold = 0;
+	memset(g_jGoT, 0, sizeof g_jGoT); memset(g_jHoldB, 0, sizeof g_jHoldB); memset(g_jSwapOkUntil, 0, sizeof g_jSwapOkUntil);
 	memset(g_cSince, 0, sizeof g_cSince); memset(g_cAvoidUntil, 0, sizeof g_cAvoidUntil);
 	memset(g_cBest, 0, sizeof g_cBest); memset(g_cTarget, 0, sizeof g_cTarget); memset(g_cAvoid, 0, sizeof g_cAvoid);
 }
@@ -14569,6 +14799,11 @@ static void __cdecl h_fig_loop(void)
 	LARGE_INTEGER c0, c1;
 	QueryPerformanceCounter(&c0);
 	g_dmFullThisStep = 0;
+	if (fix_on(g_fixJitter))   // when each figure last changed cell (rule 8: has the queue in front moved?)
+		for (int i = 1; i < 0x51; i++) {
+			short x = FIG_S(i, 0x20), y = FIG_S(i, 0x22);
+			if (x != g_jPosX[i] || y != g_jPosY[i]) { g_jPosX[i] = x; g_jPosY[i] = y; g_jPosT[i] = g_btick; }
+		}
 	if (fix_on(g_fixGroupMove)) gr_step();
 	fire_step();
 	ai_assault_step();
@@ -14590,6 +14825,20 @@ static void __cdecl h_fig_loop(void)
 		if (!c->live && !o->live) continue;
 		if (c->live != o->live) { blog("fig %d %s", i, c->live ? "appears" : "removed"); continue; }
 		BOOL moved = c->x != o->x || c->y != o->y;
+		// waiting pictures: every step a figure waits (state 1 before or after the step) in one cell, how often
+		// its picture changed; and wake blips: waiting, one step in another state, waiting again, in one cell
+		if (!moved && (o->state == 1 || c->state == 1)) {
+			g_bwSteps++;
+			if (c->frame != o->frame) g_bwFrames++;
+			if (c->state == 1 && o->state != 1 && g_bwState2[i] == 1 && g_bwX2[i] == c->x && g_bwY2[i] == c->y) g_bwBlips++;
+		}
+		g_bwState2[i] = o->state; g_bwX2[i] = o->x; g_bwY2[i] = o->y;
+		// held by the jitter fix's queue rule, from its second standing picture on (the first is the step from
+		// the walking picture it arrived with to the standing one)
+		if (!moved && o->state == 1 && c->state == 1 && g_jHold[i] && g_btick - g_jHoldT[i] > 2) {
+			g_bqOurSteps++;
+			if (c->frame != o->frame) g_bqOurFrames++;
+		}
 		if (moved) {
 			// a swap: someone else went from our new cell to our old one this step
 			for (int j = i + 1; j < 0x51; j++)
@@ -15235,6 +15484,8 @@ static void install_game_fixes(void)
 		static const BYTE kSwapQ[] = { 0x55, 0x8B, 0xEC, 0x83, 0xEC, 0x14 };   // push ebp; mov ebp,esp; sub esp,14h
 		if (!figLoop || !hook_code((BYTE *)0x0048f1dd, kMover, sizeof kMover, h_mover, &o_mover) ||
 			!hook_code((BYTE *)0x0049005f, kSwapQ, sizeof kSwapQ, h_swapq, &o_swapq) ||
+			!hook_code((BYTE *)0x00482f91, (const BYTE[]){ 0x55, 0x8B, 0xEC, 0x53, 0x56, 0x57 }, 6, h_wait, &o_wait) ||
+			!hook_code((BYTE *)0x0047265d, (const BYTE[]){ 0x55, 0x8B, 0xEC, 0x83, 0xEC, 0x30 }, 6, h_reach_near, &o_reach_near) ||
 			!hook_code((BYTE *)0x004972f9, (const BYTE[]){ 0x55, 0x8B, 0xEC, 0x83, 0xEC, 0x10 }, 6, h_adj_enemy, &o_adj_enemy))
 			g_fixJitter = FALSE;
 		logf_("jitter fix %s", g_fixJitter ? "on" : "off");
