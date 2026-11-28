@@ -13228,10 +13228,11 @@ static int bc_target(int x, int y)
 static BOOL g_bcMarksOk;                    // the two draw hooks went in
 static int g_bcFigN, g_bcFigX[BC_FIG_MAX], g_bcFigY[BC_FIG_MAX];   // the last battlefield draw's selected men
 static BOOL g_bcCopied = TRUE;              // copied since the last draw (the next draw starts a new list)
+static int g_bcDrawN, g_bcBarN;             // battlefield draws, highlight bars (the ClickLog line)
 static int g_bcViewC, g_bcViewR, g_bcBaseX, g_bcBaseY;   // that draw's view: first column, row, their frame x, y,
 static int g_bcViewW, g_bcViewH;                         // and how many columns and rows it shows (0: none drawn yet)
 static int g_bcOrdN, g_bcOrdX[BC_ORD_MAX], g_bcOrdY[BC_ORD_MAX]; static BOOL g_bcOrdAtt[BC_ORD_MAX]; static DWORD g_bcOrdT;
-static int g_bcMkN; static BOOL g_bcMkBt;   // the pixels the marks hold now, in which layer
+static int g_bcMkN, g_bcMkPrev; static BOOL g_bcMkBt;   // the pixels the marks hold now (and held last time), in which layer
 static int g_bcMkFx[BC_MK_MAX], g_bcMkFy[BC_MK_MAX];
 static DWORD g_bcMkOld[BC_MK_MAX][4], g_bcMkNew[BC_MK_MAX][4];
 static BYTE g_bcMkOldSh[BC_MK_MAX], g_bcMkOldVa[BC_MK_MAX];
@@ -13242,6 +13243,7 @@ static bc_bar_t o_bc_bar;
 static void __cdecl h_bc_draw(void)
 {
 	if (g_bcCopied) { g_bcFigN = 0; g_bcCopied = FALSE; }
+	g_bcDrawN++;
 	g_bcViewC = *(int *)0x004e657c; g_bcViewR = *(int *)0x004e6580;
 	g_bcBaseX = *(int *)0x004e6558; g_bcBaseY = *(int *)0x004e6554;
 	g_bcViewW = *(int *)0x004e5d5c; g_bcViewH = *(int *)0x004e5d4c;
@@ -13249,6 +13251,7 @@ static void __cdecl h_bc_draw(void)
 }
 static void __cdecl h_bc_bar(int fig)
 {
+	g_bcBarN++;
 	if (bc_modern() && fig > 0 && fig < 0x51 && g_bcFigN < BC_FIG_MAX && bc_own(fig) && FIG(fig)[0x09] == (BYTE)BC_PLAYER) {
 		const BYTE *f = FIG(fig);
 		const int *step = (const int *)(0x004e4030 + (signed char)f[0x18] * 0x88 + (signed char)f[0x32] * 8);
@@ -13295,6 +13298,7 @@ static void bc_marks_clear(void)
 		*sh = g_bcMkOldSh[i]; *va = g_bcMkOldVa[i];
 		bc_mk_dirty(g_bcMkBt, g_bcMkFy[i]);
 	}
+	g_bcMkPrev = g_bcMkN;
 	g_bcMkN = 0;
 }
 static DWORD bc_mix(DWORD a, DWORD b, int k)   // k/256 of b over a
@@ -13351,6 +13355,15 @@ static void bc_marks_paint(void)
 	g_bcCopied = TRUE;
 	g_bcMkBt = battle_zoom_on() && g_btLayer;
 	if (!g_bcMarksOk || !bc_modern() || !g_back || !g_primary || !g_primary->pal) return;
+	if (g_clickLog) {   // ([Debug] ClickLog: what the marks had, once a second)
+		static DWORD t; static int draws, last;
+		draws += g_bcDrawN != last; last = g_bcDrawN;
+		if (GetTickCount() - t > 1000) {
+			logf_("battle marks: %d draws, %d men, %d pixels (%s layer), view %d,%d at %d,%d, %dx%d cells, %d bars", draws, g_bcFigN, g_bcMkPrev, g_bcMkBt ? "zoomed" : "sprite",
+				g_bcViewC, g_bcViewR, g_bcBaseX, g_bcBaseY, g_bcViewW, g_bcViewH, g_bcBarN);
+			t = GetTickCount(); draws = 0; g_bcBarN = 0;
+		}
+	}
 	if (g_bcMkBt ? !g_btShadow || !g_btValid : !g_sprLayer || !g_sprValid || !g_sprShadow) return;
 	BYTE *fb = *(BYTE **)0x004ea1a8;
 	int pitch = *(int *)0x004eb274;
@@ -13526,6 +13539,7 @@ static void __cdecl h_bc_box(unsigned player, int final, int vc, int vr, int x0,
 	if (!bc_modern() || player != (unsigned)BC_PLAYER) { o_bc_box(player, final, vc, vr, x0, y0, x1, y1); return; }
 	int hov = BC_HOVER_SEL ? BC_HOVER_SEL : BC_HOVER;
 	BYTE box[0x51], out[0x51];
+	BOOL dbl = FALSE;
 	o_bc_box(player, 0, vc, vr, x0, y0, x1, y1);   // the game's: all off, the figures in the box on (no regroup)
 	bc_groups(box);
 	if (final && hov > 0 && hov < 0x51 && bc_own(hov) && bc_group_of(hov) && abs(x1 - x0) < 0x19 + 16 && abs(y1 - y0) < 0x19 + 16) {
@@ -13534,7 +13548,7 @@ static void __cdecl h_bc_box(unsigned player, int final, int vc, int vr, int x0,
 		// a double click: every group with a man of his kind on the screen
 		DWORD now = GetTickCount();
 		int type = FIG(hov)[0x12];
-		BOOL dbl = g_bcClickT && now - g_bcClickT <= GetDoubleClickTime() && g_bcClickType == type;
+		dbl = g_bcClickT && now - g_bcClickT <= GetDoubleClickTime() && g_bcClickType == type;
 		g_bcClickT = dbl ? 0 : now; g_bcClickType = type;
 		if (dbl) {
 			int c0 = g_bcViewW ? g_bcViewC : *(int *)0x004e657c, r0 = g_bcViewW ? g_bcViewR : *(int *)0x004e6580;
@@ -13548,7 +13562,7 @@ static void __cdecl h_bc_box(unsigned player, int final, int vc, int vr, int x0,
 	}
 	bc_combine(g_bcPrev, box, bc_shift(), out);
 	bc_apply(out, FALSE);
-	if (final) { gp_select(player); bc_log("selection"); }
+	if (final) { gp_select(player); bc_log(dbl ? "double click, that kind on the screen" : "selection"); }
 }
 // FUN_0043c57d: a left click on the ground with something selected is the Classic move order; in Modern it deselects.
 typedef int (__cdecl *bc_int_t)(void);
