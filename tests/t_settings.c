@@ -430,7 +430,7 @@ TEST(f9_controls_tab_only_with_modern)
 	menu_set_tab(g_menuTab + 1); CHECK_EQ(g_menuTab, TAB_CONTROLS);
 	menu_set_tab(g_menuTab + 1); CHECK_EQ(g_menuTab, TAB_BATTLES);   // Tab goes through it
 	menu_set_tab(g_menuTab - 1); CHECK_EQ(g_menuTab, TAB_CONTROLS);
-	CHECK_EQ(menu_tab_count(TAB_CONTROLS), 0);  // no rows: these keys change nothing
+	CHECK_EQ(menu_tab_count(TAB_CONTROLS), 0);  // no rows: these keys turn its pages and change nothing
 	char *before = NULL, *after = NULL;
 	FILE *f = fopen(g_iniPath, "rb");
 	REQUIRE(f);
@@ -438,7 +438,30 @@ TEST(f9_controls_tab_only_with_modern)
 	REQUIRE(before && after);
 	fread(before, 1, 65535, f); fclose(f);
 	static const int keys[] = { VK_UP, VK_DOWN, VK_LEFT, VK_RIGHT, VK_RETURN, VK_SPACE };
-	for (int i = 0; i < 6; i++) { CHECK(menu_key(keys[i])); CHECK_EQ(g_menuSel, 0); CHECK_EQ(g_menuTab, TAB_CONTROLS); }
+	static const int turn[] = { -1, 1, -1, 1, 1, 1 };
+	int page = g_helpPage = 0;
+	for (int i = 0; i < 6; i++) {
+		CHECK(menu_key(keys[i])); CHECK_EQ(g_menuSel, 0); CHECK_EQ(g_menuTab, TAB_CONTROLS);
+		page = (page + turn[i] + HELP_PAGES) % HELP_PAGES;
+		CHECK_EQ(g_helpPage, page);
+	}
+	g_helpPage = 0;
+	CHECK(menu_key(VK_PRIOR)); CHECK_EQ(g_helpPage, HELP_PAGES - 1);   // round from the first to the last, and back
+	CHECK(menu_key(VK_NEXT)); CHECK_EQ(g_helpPage, 0);
+	menu_wheel(-WHEEL_DELTA); CHECK_EQ(g_helpPage, 1);        // the wheel: down is the next page
+	menu_wheel(WHEEL_DELTA); CHECK_EQ(g_helpPage, 0);
+	menu_wheel(-WHEEL_DELTA / 2); CHECK_EQ(g_helpPage, 0);    // a fine wheel: a page a whole notch
+	menu_wheel(-WHEEL_DELTA / 2); CHECK_EQ(g_helpPage, 1);
+	menu_wheel(-WHEEL_DELTA / 2); menu_wheel(WHEEL_DELTA); CHECK_EQ(g_helpPage, 0);   // turned back
+	g_msDrawn = 0;                              // Previous and Next clicked (the plain panel's)
+	RECT box = g_menuBoxW, b0 = g_helpBtnW[0], b1 = g_helpBtnW[1];
+	SetRect(&g_menuBoxW, 0, 0, 500, 500); SetRect(&g_helpBtnW[0], 10, 400, 90, 420); SetRect(&g_helpBtnW[1], 400, 400, 490, 420);
+	menu_click(450, 410, 0, 0); CHECK_EQ(g_helpPage, 1);
+	menu_click(50, 410, 0, 0); CHECK_EQ(g_helpPage, 0);
+	menu_click(250, 410, 0, 0); CHECK_EQ(g_helpPage, 0); CHECK(g_menuOpen);   // (between them: nothing)
+	menu_set_tab(TAB_BATTLES); menu_wheel(-WHEEL_DELTA); CHECK_EQ(g_helpPage, 0);   // the other tabs have no pages
+	menu_set_tab(TAB_CONTROLS);
+	g_menuBoxW = box; g_helpBtnW[0] = b0; g_helpBtnW[1] = b1;
 	f = fopen(g_iniPath, "rb");
 	REQUIRE(f);
 	fread(after, 1, 65535, f); fclose(f);
@@ -454,8 +477,15 @@ TEST(f9_controls_tab_only_with_modern)
 	CHECK(!menu_tab_shown(TAB_CONTROLS));       // multiplayer on Classic: the host locked it
 	*(int *)0x00553030 = 0; CHECK(menu_tab_shown(TAB_CONTROLS));   // single player: chosen for the next battle
 	g_bcOk = FALSE; CHECK(!menu_tab_shown(TAB_CONTROLS));      // Modern's hooks failed at start-up
-	CHECK(kModernHead[0]);
-	for (int i = 0; i < MODERN_HELP; i++) CHECK(kModernHelp[i][0] && kModernHelp[i][0][0] && kModernHelp[i][1] && kModernHelp[i][1][0]);
+	for (int p = 0; p < HELP_PAGES; p++) {      // every page: a heading and lines without a gap
+		CHECK(kHelp[p].head && kHelp[p].head[0]);
+		CHECK(help_rows(p) > 0 && kHelp[p].row[0][0][0]);
+		for (int i = 0; i < HELP_ROWS; i++) {
+			CHECK_EQ(kHelp[p].row[i][0] != NULL, i < help_rows(p));
+			if (i < help_rows(p)) CHECK(kHelp[p].row[i][1][0] != 0);
+		}
+	}
+	g_helpPage = 0;
 	g_bcSet = set; g_bcOk = ok; g_bcModern = modern; g_bcInBattle = in;
 	*(int *)0x0057c8fc = state; *(int *)0x00553030 = mp;
 	g_menuOpen = FALSE; g_menuMods = g_menuBattle = FALSE; g_menuTab = 0; g_back = back;

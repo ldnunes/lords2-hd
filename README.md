@@ -250,7 +250,8 @@ as they are.
 Press **F10** in the game: a scroll lists the settings on three tabs, Display, Performance and Quality
 of life (Tab switches them). **F9** opens the battle settings on a scroll of their own, with three
 tabs, Battles, Battle screen and Movement; with the Modern battle controls on, a fourth, Controls,
-lists their mouse buttons and keys. The line at the bottom of the F10 scroll opens it
+lists their mouse buttons and keys on four pages (Previous and Next, the arrow keys or the mouse wheel
+turn them). The line at the bottom of the F10 scroll opens it
 too, and F10 goes back. Click a line (or use the arrow keys
 and Enter) to change it, right-click to close. Most changes apply at once; those marked * (widescreen,
 battle zoom-out, drawing on the graphics card or the processor) after a restart, and the battle fixes,

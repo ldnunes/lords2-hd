@@ -4713,7 +4713,7 @@ static const int kMenuTabItems[MENU_TABS][MENU_ROWS + 1] = { // -1 ends a tab
 	{ M_AI, M_BF_PATH, M_BF_GROUP, M_BF_ENGAGE, M_BF_MOPUP, M_ZOOM, M_WHEEL, M_MINIPOP, -1 },
 	{ M_BCTRL, M_ABAR, M_AGAUGE, M_AREPORT, M_BSKEYS, -1 },
 	{ M_ASTAR, M_GSPEED, M_CHOKE, M_CATSTOP, M_MUARCH, -1 },
-	{ -1 },   // (Controls: kModernHelp)
+	{ -1 },   // (Controls: kHelp)
 	{ M_JEN_FIELDS, M_JEN_SPEED, M_JEN_PLAGUE, M_JEN_POP, -1 },
 	{ M_JEN_WORK, M_JEN_MEN, M_JEN_UNCAP, M_JEN_RESMUL, -1 },
 	{ M_JEN_GARRISON, M_JEN_DOOR_IN, M_JEN_DOOR_OUT, M_JEN_DESIGN, M_JEN_DESIGN + 1, M_JEN_DESIGN + 2, M_JEN_DESIGN + 3, M_JEN_DESIGN + 4, -1 },
@@ -4762,24 +4762,43 @@ static const char *menu_desc(int i, int line)
 	return i >= M_JEN_RATION && i < M_JEN_DESIGN ? kDesc[i - M_JEN_RATION][line != 0] : NULL;
 }
 static int menu_tab_count(int tab) { int n = 0; while (n < MENU_ROWS && kMenuTabItems[tab][n] >= 0) n++; return n; }
-// The Controls tab: Modern's mouse and keys (bc_command, bc_char, bc_key, h_bc_box), what to press and what it does.
-static const char kModernHead[] = "Left-click selects, right-click gives orders";
-static const char *const kModernHelp[][2] = {
-	{ "Click / double-click", "a group / all of its kind in view" },
-	{ "Drag / Shift+click", "select several / add or remove" },
-	{ "F2 / Esc (or ground)", "the whole army / deselect" },
-	{ "Right-click", "move, or attack an enemy" },
-	{ "Right-drag", "line the groups up along it" },
-	{ "Shift+right-click", "add a waypoint" },
-	{ "A, then left-click", "attack anything on the way" },
-	{ "S / H", "stop / hold (no chasing)" },
-	{ "F", "hold fire, on or off" },
-	{ "K", "skirmish (archers keep away)" },
-	{ "L / C (or V)", "form a line / a column" },
-	{ "Ctrl / Shift + 1-9", "store / add to a key's groups" },
-	{ "1-9 / twice", "select them / also go there" },
+// The Controls tab: Modern's mouse and keys (bc_command, bc_char, bc_key, h_bc_box), what to press and what it does,
+// on pages of a few well-spaced lines (an empty first column goes on with the line above).
+#define HELP_ROWS 6
+static const struct { const char *head, *row[HELP_ROWS][2]; } kHelp[] = {
+	{ "Selecting groups", {
+		{ "Left-click a man", "select his group" },
+		{ "Double-click a man", "all of his kind in view" },
+		{ "Drag a box", "every group it touches" },
+		{ "Shift and click or drag", "add or remove groups" },
+		{ "F2", "the whole army" },
+		{ "Esc or click the ground", "deselect" } } },
+	{ "Giving orders", {
+		{ "Right-click the ground", "move there" },
+		{ "Right-click an enemy", "attack" },
+		{ "Right-drag", "line the groups up along it" },
+		{ "Shift and right-click", "add a waypoint" },
+		{ "A, then left-click", "attack anything on the way" },
+		{ "S", "stop" } } },
+	{ "Stances and formations", {
+		{ "H", "hold position (no chasing)" },
+		{ "F", "hold fire, on or off" },
+		{ "K", "skirmish, on or off" },
+		{ "", "(archers keep their distance)" },
+		{ "L", "form a line" },
+		{ "C or V", "form a column" } } },
+	{ "Group keys and scrolling", {
+		{ "Ctrl and 1-9", "store the groups on that key" },
+		{ "Shift and 1-9", "add them to that key" },
+		{ "1-9", "select that key's groups" },
+		{ "1-9 twice", "also move the view there" },
+		{ "Arrow keys", "scroll (WASD doesn't)" } } },
 };
-#define MODERN_HELP ((int)(sizeof kModernHelp / sizeof kModernHelp[0]))
+#define HELP_PAGES ((int)(sizeof kHelp / sizeof kHelp[0]))
+static int g_helpPage;                        // the page shown
+static RECT g_helpBtn[2], g_helpBtnW[2];      // Previous and Next (scroll, plain panel)
+static int help_rows(int page) { int n = 0; while (n < HELP_ROWS && kHelp[page].row[n][1]) n++; return n; }
+static void help_turn(int by) { g_helpPage = ((g_helpPage + by) % HELP_PAGES + HELP_PAGES) % HELP_PAGES; }
 static BOOL controls_tab_on(void);   // (below, by the Modern controls)
 static BOOL menu_tab_shown(int tab) // the open panel's
 {
@@ -5074,10 +5093,14 @@ static BOOL menu_key(int vk)
 	switch (vk) {
 	case VK_ESCAPE: menu_toggle(); break;
 	case VK_TAB: menu_set_tab(g_menuTab + (mod_down(VK_SHIFT) ? -1 : 1)); break;
-	// (the Controls tab has no rows)
-	case VK_UP: if (n) g_menuSel = (g_menuSel + n - 1) % n; break;
-	case VK_DOWN: if (n) g_menuSel = (g_menuSel + 1) % n; break;
-	case VK_RETURN: case VK_SPACE: case VK_LEFT: case VK_RIGHT: if (g_menuSel < n) menu_change(kMenuTabItems[g_menuTab][g_menuSel]); break;
+	case VK_UP: if (n) g_menuSel = (g_menuSel + n - 1) % n; else help_turn(-1); break;   // (the Controls tab has no rows: its pages)
+	case VK_DOWN: if (n) g_menuSel = (g_menuSel + 1) % n; else help_turn(1); break;
+	case VK_PRIOR: if (!n) help_turn(-1); break;
+	case VK_NEXT: if (!n) help_turn(1); break;
+	case VK_RETURN: case VK_SPACE: case VK_LEFT: case VK_RIGHT:
+		if (g_menuSel < n) menu_change(kMenuTabItems[g_menuTab][g_menuSel]);
+		else if (!n) help_turn(vk == VK_LEFT ? -1 : 1);
+		break;
 	}
 	menu_redraw();
 	return TRUE;
@@ -5104,10 +5127,25 @@ static void menu_click(int wx, int wy, int gx, int gy)
 	if (menu_link_shown() && PtInRect(sc ? &g_menuLink : &g_menuLinkW, p)) { menu_show_panel(PANEL_MODS); return; }
 	if (menu_panel() == PANEL_HD && PtInRect(sc ? &g_menuBattleLink : &g_menuBattleLinkW, p)) { menu_show_panel(PANEL_BATTLE); return; }
 	if (g_menuMods && PtInRect(sc ? &g_menuReset : &g_menuResetW, p)) { menu_reset_jen(); menu_redraw(); return; }
+	if (g_menuTab == TAB_CONTROLS)
+		for (int k = 0; k < 2; k++) if (PtInRect(sc ? &g_helpBtn[k] : &g_helpBtnW[k], p)) { help_turn(k ? 1 : -1); menu_redraw(); return; }
 	for (int k = 0; k < MENU_TABS; k++) if (PtInRect(&tabs[k], p)) { if (k != g_menuTab) menu_set_tab(k); menu_redraw(); return; }
 	for (int i = 0; i < g_menuRows; i++)
 		if (PtInRect(&rows[i], p)) { g_menuSel = i; menu_change(kMenuTabItems[g_menuTab][i]); menu_redraw(); return; }
 	if (!PtInRect(box, p)) menu_toggle(); // outside closes it
+}
+// The wheel while the panel is open: the Controls tab's pages, one a notch (down: the next).
+static void menu_wheel(int delta)
+{
+	static int sum;
+	if (g_menuTab != TAB_CONTROLS) { sum = 0; return; }
+	if ((sum < 0) != (delta < 0)) sum = 0;    // (turned back: what was left of a notch doesn't count against it)
+	sum += delta;                             // (fine wheels send parts of a notch)
+	int by = -(sum / WHEEL_DELTA);
+	if (!by) return;
+	sum %= WHEEL_DELTA;
+	help_turn(by);
+	menu_redraw();
 }
 // The mouse over a row chooses it (on the Jen With a B's Mods panel its description shows): game coordinates.
 static void menu_hover(int gx, int gy)
@@ -5202,24 +5240,34 @@ static void menu_draw(HDC dc, int vw, int vh, int ox, int oy)
 			DrawTextA(dc, "new", -1, &b, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
 		}
 	}
-	if (g_menuTab == TAB_CONTROLS) { // Modern's controls, between the tabs and the keys line
-		int top = ty + th + rowH / 4, lh = (by + bh - pad / 2 - rowH - top) / (MODERN_HELP + 1), kw = 0;
-		HFONT hf = CreateFontA(min(fh, lh), 0, 0, 0, FW_NORMAL, 0, 0, 0, ANSI_CHARSET, 0, 0, ANTIALIASED_QUALITY, 0, "Georgia");
-		SelectObject(dc, hf);
-		for (int i = 0; i < MODERN_HELP; i++) { SIZE sz; if (GetTextExtentPoint32A(dc, kModernHelp[i][0], lstrlenA(kModernHelp[i][0]), &sz)) kw = max(kw, sz.cx); }
-		RECT hr = { bx, top, bx + bw, top + lh };
+	SetRectEmpty(&g_helpBtnW[0]); SetRectEmpty(&g_helpBtnW[1]);
+	if (g_menuTab == TAB_CONTROLS) { // a page of Modern's controls, as the rows, and the way to the others
+		int top = ty + th + rowH / 2, kw = 0;
+		SelectObject(dc, font);
+		for (int p = 0; p < HELP_PAGES; p++)
+			for (int i = 0; i < help_rows(p); i++) { SIZE sz; if (GetTextExtentPoint32A(dc, kHelp[p].row[i][0], lstrlenA(kHelp[p].row[i][0]), &sz)) kw = max(kw, sz.cx); }
+		SelectObject(dc, bold);
 		SetTextColor(dc, RGB(120, 20, 10));
-		DrawTextA(dc, kModernHead, -1, &hr, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-		for (int i = 0; i < MODERN_HELP; i++) {
-			int y = top + (i + 1) * lh;
-			RECT a = { bx + pad, y, bx + pad + kw, y + lh }, b = { bx + pad + kw + fh, y, bx + bw - pad, y + lh };
-			SetTextColor(dc, RGB(120, 20, 10));
-			DrawTextA(dc, kModernHelp[i][0], -1, &a, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-			SetTextColor(dc, RGB(40, 24, 10));
-			DrawTextA(dc, kModernHelp[i][1], -1, &b, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+		RECT hr = { bx, top, bx + bw, top + rowH };
+		DrawTextA(dc, kHelp[g_helpPage].head, -1, &hr, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+		SelectObject(dc, font);
+		SetTextColor(dc, RGB(40, 24, 10));
+		for (int i = 0; i < help_rows(g_helpPage); i++) {
+			int y = top + (i + 1) * rowH;
+			RECT a = { bx + pad, y, bx + pad + kw, y + rowH }, b = { bx + pad + kw + 2 * fh, y, bx + bw - pad, y + rowH };
+			DrawTextA(dc, kHelp[g_helpPage].row[i][0], -1, &a, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+			DrawTextA(dc, kHelp[g_helpPage].row[i][1], -1, &b, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
 		}
-		SelectObject(dc, small);
-		DeleteObject(hf);
+		char pg[32];
+		snprintf(pg, sizeof pg, "Page %d of %d", g_helpPage + 1, HELP_PAGES);
+		int py = by + bh - pad / 2 - 2 * rowH;
+		RECT c = { bx, py, bx + bw, py + rowH }, l = { bx + pad, py, bx + pad + fh * 6, py + rowH }, n2 = { bx + bw - pad - fh * 6, py, bx + bw - pad, py + rowH };
+		DrawTextA(dc, pg, -1, &c, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+		SetTextColor(dc, RGB(120, 20, 10));
+		DrawTextA(dc, "< Previous", -1, &l, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+		DrawTextA(dc, "Next >", -1, &n2, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+		SetRect(&g_helpBtnW[0], ox + l.left, oy + l.top, ox + l.right, oy + l.bottom);
+		SetRect(&g_helpBtnW[1], ox + n2.left, oy + n2.top, ox + n2.right, oy + n2.bottom);
 	}
 	SelectObject(dc, small);
 	SetTextColor(dc, RGB(80, 56, 30));
@@ -5257,7 +5305,7 @@ static void menu_draw(HDC dc, int vw, int vh, int ox, int oy)
 	}
 	RECT f = { bx, by + bh - pad / 2 - rowH, bx + bw, by + bh - pad / 2 };
 	DrawTextA(dc, g_menuMods ? "Tab switches tabs  -  Click or Enter to change  -  F11 or Esc to close, F10 for the HD settings"
-		: g_menuTab == TAB_CONTROLS ? "The arrow keys scroll, not WASD  -  Tab switches tabs  -  F9 or Esc to close"
+		: g_menuTab == TAB_CONTROLS ? "Arrow keys or the mouse wheel turn the page  -  Tab switches tabs  -  F9 or Esc to close"
 		: g_menuBattle ? "Tab switches tabs  -  Click or Enter to change  -  F9 or Esc to close, F10 for the HD settings"
 		: "Tab switches tabs  -  Click or Enter to change  -  F10 or Esc to close", -1, &f, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
 	SelectObject(dc, old);
@@ -8114,6 +8162,7 @@ static LRESULT remote_message(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 		g_testArmy = (int)wp | 0x40000000;
 		return 0;
 	}
+	if (n == 27 && g_menuOpen) { menu_wheel((int)wp * WHEEL_DELTA); return 0; }   // (the open panel's)
 	if (n == 27) { // testing: the wheel turned w notches (+ in, - out) over client point x, y of l
 		POINT p = { (short)LOWORD(lp), (short)HIWORD(lp) };
 		ClientToScreen(g_hwnd, &p);   // (the game's window, as wz_wheel converts back with it)
@@ -8307,6 +8356,7 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 		if (msg >= WM_MOUSEFIRST && msg <= WM_MOUSELAST) {
 			if (msg == WM_LBUTTONDOWN) { int mx = (short)LOWORD(lp), my = (short)HIWORD(lp); client_to_game(&mx, &my); menu_click((short)LOWORD(lp), (short)HIWORD(lp), mx, my); }
 			if (msg == WM_MOUSEMOVE) { int mx = (short)LOWORD(lp), my = (short)HIWORD(lp); client_to_game(&mx, &my); menu_hover(mx, my); }
+			if (msg == WM_MOUSEWHEEL) menu_wheel((short)HIWORD(wp));
 			if (msg == WM_RBUTTONDOWN) { menu_toggle(); g_menuEatRUp = TRUE; } // a right-click closes it, as the game's own menus
 			return 0;
 		}
@@ -9895,14 +9945,28 @@ static void menu_scroll_draw(void)
 		if (menu_new(item)) text("new", x0 + MS_W - 48, y, small, red);
 		SetRect(&g_menuRow[i], x0 + 16, y - 2, x0 + MS_W - 16, y + 13);
 	}
-	if (g_menuTab == TAB_CONTROLS) { // Modern's controls: 13 lines under the heading, to the bottom roll (no keys line)
-		int kx = 0;
-		for (int i = 0; i < MODERN_HELP; i++) kx = max(kx, width(kModernHelp[i][0], small));
-		ctext(kModernHead, x0, y0 + 67, MS_W, small, red);
-		for (int i = 0; i < MODERN_HELP; i++) {
-			text(kModernHelp[i][0], x0 + 26, y0 + 81 + i * 14, small, red);
-			text(kModernHelp[i][1], x0 + 26 + kx + 12, y0 + 81 + i * 14, small, ink);
+	SetRectEmpty(&g_helpBtn[0]); SetRectEmpty(&g_helpBtn[1]);
+	if (g_menuTab == TAB_CONTROLS) { // a page of Modern's controls (6 lines at most, 20 apart: the last ends at y0 + 211),
+		// the second column in the same place on every page; under them the way to the others
+		int kx = 0, py = y0 + 226;
+		for (int p = 0; p < HELP_PAGES; p++) for (int i = 0; i < help_rows(p); i++) kx = max(kx, width(kHelp[p].row[i][0], small));
+		ctext(kHelp[g_helpPage].head, x0, y0 + 72, MS_W, small, red);
+		for (int i = 0; i < help_rows(g_helpPage); i++) {
+			text(kHelp[g_helpPage].row[i][0], x0 + 32, y0 + 97 + i * 20, small, ink);
+			text(kHelp[g_helpPage].row[i][1], x0 + 32 + kx + 16, y0 + 97 + i * 20, small, ink);
 		}
+		char pg[32];
+		snprintf(pg, sizeof pg, "Page %d of %d", g_helpPage + 1, HELP_PAGES);
+		ctext(pg, x0, py, MS_W, small, ink);
+		int lw = width("Previous", small), nw = width("Next", small), nx = x0 + MS_W - 44 - nw;
+		text("Previous", x0 + 44, py, small, red);
+		text("Next", nx, py, small, red);
+		for (int k = 0; k < 5; k++) { // an arrow before the one and after the other
+			line(x0 + 32 + k, py + 6 - k, x0 + 32 + k, py + 6 + k, red);
+			line(x0 + MS_W - 33 - k, py + 6 - k, x0 + MS_W - 33 - k, py + 6 + k, red);
+		}
+		SetRect(&g_helpBtn[0], x0 + 24, py - 4, x0 + 44 + lw + 8, py + 18);
+		SetRect(&g_helpBtn[1], nx - 8, py - 4, x0 + MS_W - 24, py + 18);
 	}
 	if (g_menuTab == 0) { // under its 7 rows (the last ends at y0 + 177)
 		ctext("Seasons show from the next Town Center visit", x0, y0 + 188, MS_W, small, ink);
@@ -9940,8 +10004,8 @@ static void menu_scroll_draw(void)
 		int w = width(kBattleLink, small);
 		SetRect(&g_menuBattleLink, x0 + (MS_W - w) / 2 - 8, y0 + 227, x0 + (MS_W + w) / 2 + 8, y0 + 243);
 	}
-	const char *keys = g_menuMods || g_menuBattle ? "Click to change; F10: the HD settings" : "Click to change, right-click to close";
-	if (g_menuTab != TAB_CONTROLS) ctext(keys, x0, y0 + MS_H - 38, MS_W, (void *)0x005cbfb0, ink); // the keys apart, in the game's fourth lettering (its battle numbers)
+	const char *keys = g_menuTab == TAB_CONTROLS ? "Arrow keys or the mouse wheel turn the page" : g_menuMods || g_menuBattle ? "Click to change; F10: the HD settings" : "Click to change, right-click to close";
+	ctext(keys, x0, y0 + MS_H - 38, MS_W, (void *)0x005cbfb0, ink); // the keys apart, in the game's fourth lettering (its battle numbers)
 	SetRect(&g_menuBox, x0, y0, x0 + MS_W, y0 + MS_H);
 	*(BYTE *)0x004eac50 = savedScreen;
 	g_ownScroll = FALSE;
