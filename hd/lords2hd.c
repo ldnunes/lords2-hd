@@ -12762,6 +12762,46 @@ static int __cdecl h_swapq(void)
 	return r;
 }
 
+// 10. A gate cell out of reach as the goal (sieges: a unit sent onto its own gate, archers aiming at a unit on
+//     a gate). With no route the mover asks FUN_0047265d for the reached cell nearest the goal (rings round it,
+//     the lowest search distance first; 0 when the unit itself is in the first ring with one, then it waits
+//     and asks again later). It only takes cells at exactly the goal's height: next to a raised gate none
+//     qualify, so it sent the unit to a cell of that height several cells away; there the route ended, the
+//     unit walked straight back towards the gate, searched again and went back out (a defender at the
+//     palisade gate: 28 searches and the same walk out and back for the whole battle). For a gate goal a
+//     cell within one level of the gate counts too (one a unit could step to the gate from); the rest is the
+//     game's own rule, so a unit already nearest stays where it is.
+typedef int (__cdecl *reach_near_t)(int, int, int, int);
+static reach_near_t o_reach_near;
+static int __cdecl h_reach_near(int sx, int sy, int gx, int gy)
+{
+	if (!fix_on(g_fixJitter) || gx < 0 || gx > 79 || gy < 0 || gy > 79 || sx < 0 || sx > 79 || sy < 0 || sy > 79 ||
+		!(BCELL(gx, gy)[1] & 0x08))
+		return o_reach_near(sx, sy, gx, gy);
+	const short *field = (const short *)0x00504030;
+	const BYTE *ht = (const BYTE *)0x004f7d80;
+	int hg = ht[gy * 80 + gx], ds = max(abs(sx - gx), abs(sy - gy));
+	g_bqGate++;
+	for (int r = 0; r < 0x1e; r++) {
+		int best = -1, bv = 900;   // (the game's own bound on the distance)
+		for (int y = gy - r; y <= gy + r; y++) for (int x = gx - r; x <= gx + r; x++) {
+			if (x < 0 || x > 79 || y < 0 || y > 79 || max(abs(x - gx), abs(y - gy)) != r) continue;
+			int c = y * 80 + x, v = field[c];
+			if (v > 0 && v < bv && abs(ht[c] - hg) <= 1) { best = c; bv = v; }
+		}
+		BOOL here = ds <= r && abs(ht[sy * 80 + sx] - hg) <= 1;
+		if (best < 0 && !here) continue;
+		if (here || best == sy * 80 + sx) {   // it is as near as it gets: no new route (it waits, as the game)
+			if (g_blog && g_battleLog >= 1) blog("gate goal fig %d at %d,%d: gate %d,%d out of reach, already nearest", FIG_CUR, sx, sy, gx, gy);
+			return 0;
+		}
+		*(int *)0x00569570 = best % 80; *(int *)0x00569578 = best / 80;
+		if (g_blog && g_battleLog >= 1) blog("gate goal fig %d at %d,%d: gate %d,%d out of reach, goes to %d,%d", FIG_CUR, sx, sy, gx, gy, best % 80, best / 80);
+		return 1;
+	}
+	return 0;
+}
+
 static int __cdecl h_mover(int p1)
 {
 	int me = FIG_CUR;
@@ -15445,6 +15485,7 @@ static void install_game_fixes(void)
 		if (!figLoop || !hook_code((BYTE *)0x0048f1dd, kMover, sizeof kMover, h_mover, &o_mover) ||
 			!hook_code((BYTE *)0x0049005f, kSwapQ, sizeof kSwapQ, h_swapq, &o_swapq) ||
 			!hook_code((BYTE *)0x00482f91, (const BYTE[]){ 0x55, 0x8B, 0xEC, 0x53, 0x56, 0x57 }, 6, h_wait, &o_wait) ||
+			!hook_code((BYTE *)0x0047265d, (const BYTE[]){ 0x55, 0x8B, 0xEC, 0x83, 0xEC, 0x30 }, 6, h_reach_near, &o_reach_near) ||
 			!hook_code((BYTE *)0x004972f9, (const BYTE[]){ 0x55, 0x8B, 0xEC, 0x83, 0xEC, 0x10 }, 6, h_adj_enemy, &o_adj_enemy))
 			g_fixJitter = FALSE;
 		logf_("jitter fix %s", g_fixJitter ? "on" : "off");
