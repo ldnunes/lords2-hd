@@ -66,7 +66,6 @@ static int t_stub_ret;               // what the next stand-in returns
 static void __cdecl t_stub_void(void) { t_calls++; }
 static int __cdecl t_stub_int(void) { t_calls++; return t_stub_ret; }
 static int __cdecl t_stub_int1(int a) { (void)a; t_calls++; return t_stub_ret; }
-static int __cdecl t_stub_reach(int a, int b, int c, int d) { (void)a; (void)b; (void)c; (void)d; t_calls++; return t_stub_ret; }
 
 /* the patch's per-battle state and switches back to a battle's start, every fix on, single player */
 static void t_battle_reset(void)
@@ -83,5 +82,4 @@ static void t_battle_reset(void)
 	t_calls = 0; t_stub_ret = 0;
 	o_chase = t_stub_void; o_idle = t_stub_void; o_melee = t_stub_void; o_target = t_stub_int;
 	o_swapq = t_stub_int; o_mover = t_stub_int1; o_wait = t_stub_void;
-	o_reach_near = t_stub_reach;
 }

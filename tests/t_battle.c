@@ -818,9 +818,7 @@ TEST(mover_waits_for_a_walking_friend)
 		h_mover(0);
 		if (t_calls == before && FIG(1)[0x31] == ST_WAIT) waited++;
 	}
-	// hold starts in the mover: at most 10 in one cell, then the game's own handling takes over (between them the
-	// wait handler keeps a held unit waiting for as long as its rule allows: t_chokequeue.c)
-	CHECK_EQ(waited, JIT_MAX_WAITS);
+	CHECK_EQ(waited, JIT_MAX_WAITS);            // then the game's own handling takes over
 	CHECK_EQ(FIG(1)[0x2f], ST_MARCH);
 	g_jWaits[1] = 0;
 	t_unit(3, 2, 19, 19, 5);                    // an enemy beside it: no waiting
@@ -1025,7 +1023,7 @@ static const struct { DWORD at; BYTE code[6]; } kFixSites[] = {
 	{ 0x0048a9d2, { 0x55, 0x8B, 0xEC, 0x83, 0xEC, 0x08 } }, { 0x0048acd2, { 0x55, 0x8B, 0xEC, 0x83, 0xEC, 0x04 } },
 	{ 0x0048b02b, { 0x55, 0x8B, 0xEC, 0x83, 0xEC, 0x04 } }, { 0x00494908, { 0x55, 0x8B, 0xEC, 0x53, 0x56, 0x57 } },
 	{ 0x004956cc, { 0x55, 0x8B, 0xEC, 0x83, 0xEC, 0x10 } }, { 0x00489654, { 0x55, 0x8B, 0xEC, 0x83, 0xEC, 0x04 } },
-	{ 0x00482f91, { 0x55, 0x8B, 0xEC, 0x53, 0x56, 0x57 } }, { 0x0047265d, { 0x55, 0x8B, 0xEC, 0x83, 0xEC, 0x30 } },
+	{ 0x00482f91, { 0x55, 0x8B, 0xEC, 0x53, 0x56, 0x57 } },
 };
 /* Runs the patch's start-up of the game fixes on fake code: every site but `missing` (0 = none) as expected. */
 static void t_install_fixes(DWORD missing, const char *ini)

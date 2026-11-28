@@ -209,31 +209,6 @@ TEST(choke_zones_round_gates_and_narrow_ground)
 	CHECK(!g_jChoke[60 * 80 + 10]);             // open ground
 }
 
-TEST(gate_goal_out_of_reach_takes_a_cell_beside_the_gate)
-{
-	short *field = (short *)0x00504030;
-	BYTE *ht = (BYTE *)0x004f7d80;
-	t_flags(40, 30, 40, 30, FL_GATE);
-	ht[30 * 80 + 40] = 1;                       // a raised gate, the ground round it at 0
-	ht[36 * 80 + 44] = 1;
-	field[33 * 80 + 37] = 1;                    // the unit
-	field[31 * 80 + 39] = 5;                    // reached, beside the gate, a level below it
-	field[36 * 80 + 44] = 9;                    // reached, the gate's own height, 6 cells off (the game's pick)
-	FIG_CUR = 1;
-	CHECK_EQ(h_reach_near(37, 33, 40, 30), 1);
-	CHECK_EQ(*(int *)0x00569570, 39); CHECK_EQ(*(int *)0x00569578, 31);
-	CHECK_EQ(t_calls, 0);
-	field[33 * 80 + 37] = 0; field[31 * 80 + 39] = 1;
-	CHECK_EQ(h_reach_near(39, 31, 40, 30), 0);  // already beside it: no new route (it waits, as the game)
-	CHECK_EQ(g_bqGate, 2);
-	CHECK_EQ(h_reach_near(39, 31, 41, 30), 0);  // not a gate: the game's own
-	CHECK_EQ(t_calls, 1);
-	g_fixJitter = FALSE;
-	h_reach_near(39, 31, 40, 30);
-	CHECK_EQ(t_calls, 2);
-	g_fixJitter = TRUE;
-}
-
 TEST(queue_held_again_at_once_keeps_its_standing_picture)
 {
 	g_fixGroupMove = FALSE;
