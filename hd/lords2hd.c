@@ -12585,6 +12585,9 @@ static unsigned g_bqOurSteps, g_bqOurFrames, g_bqTimeouts, g_bqTimeoutsQueued, g
 static unsigned g_jGoT[81];                         // let go because its next cell was free: when, where, its picture
 static short g_jGoX[81], g_jGoY[81];
 static BYTE g_jGoPic[81], g_jGoLook[81];
+static int g_jHoldB[81];                            // a swap refused (rule 9): the friend it waits behind, and its cell
+static short g_jHoldBX[81], g_jHoldBY[81];
+static unsigned g_jSwapOkUntil[81];                 // after giving up behind it: swapping allowed again until then
 enum { JQ_GO, JQ_KEEP, JQ_TIMEOUT };
 
 static BOOL jit_enemy_beside(int me, int x, int y)   // a live enemy next to it, on its level
@@ -12619,6 +12622,26 @@ static void jq_start(int me)
 		g_bqRehold++;
 	}
 	g_jHold[me] = TRUE; g_jHoldT[me] = g_jHoldLast[me] = g_btick;
+	g_jHoldB[me] = 0;
+}
+// A swap with waiting friend b refused (rule 9): the unit (it has no route) waits behind b the same way, until b
+// leaves that cell or stops waiting (then the swap is asked again), or b hasn't moved for 2 s.
+static void jq_start_swap(int me, int b)
+{
+	jq_start(me);
+	g_jHoldB[me] = b; g_jHoldBX[me] = FIG_S(b, 0x20); g_jHoldBY[me] = FIG_S(b, 0x22);
+}
+static int jq_check_swap(int me)
+{
+	int b = g_jHoldB[me];
+	short bx = g_jHoldBX[me], by = g_jHoldBY[me];
+	g_jqOcc = b; g_jqWhy = "";
+	if (jit_enemy_beside(me, FIG_S(me, 0x20), FIG_S(me, 0x22)) || bx < 0 || bx > 79 || by < 0 || by > 79 ||
+		BCELL(bx, by)[5] != b || !FIG(b)[0x2c] || FIG(b)[0x31] != 1) return JQ_GO;
+	unsigned since = g_jHoldT[me] > g_jPosT[b] ? g_jHoldT[me] : g_jPosT[b];
+	if (g_btick - since < JIT_QUEUE_STEPS) return JQ_KEEP;
+	g_jqWhy = "the friend in front hasn't moved for 2 s (no swap)";
+	return JQ_TIMEOUT;
 }
 // A held unit, each step: go on (the cell is free, or the hold doesn't apply any more), keep waiting, or give up.
 static int jq_check(int me)
@@ -12626,6 +12649,7 @@ static int jq_check(int me)
 	BYTE *f = FIG(me);
 	short x = FIG_S(me, 0x20), y = FIG_S(me, 0x22);
 	int wx, wy, ox, oy;
+	if (g_jHoldB[me]) return jq_check_swap(me);
 	g_jqOcc = 0; g_jqWhy = "";
 	if (!(f[0x34] & 1) || !jq_next(me, &wx, &wy) || jit_enemy_beside(me, x, y)) return JQ_GO;
 	int occ = BCELL(wx, wy)[5];
@@ -12664,7 +12688,8 @@ static void __cdecl h_wait(void)
 	g_jHold[me] = FALSE;
 	if (g_btick - g_jHoldT[me] > g_bqLongest) g_bqLongest = g_btick - g_jHoldT[me];
 	if (v == JQ_TIMEOUT) {
-		g_jWaits[me] = JIT_MAX_WAITS;   // the old way out: a detour, or the game's own handling
+		if (g_jHoldB[me]) g_jSwapOkUntil[me] = g_btick + 82;   // behind a refused swap: the swap is let through for 1 s
+		else g_jWaits[me] = JIT_MAX_WAITS;   // the old way out: a detour, or the game's own handling
 		g_bqTimeouts++;
 		BYTE ost = FIG(g_jqOcc)[0x31];
 		if (ost == 1) g_bqTimeoutsQueued++;
@@ -12701,8 +12726,9 @@ static int __cdecl h_swapq(void)
 		int ox, oy;
 		BOOL choke = (mx >= 0 && mx < 80 && my >= 0 && my < 80 && g_jChoke[my * 80 + mx]) ||
 			(bx >= 0 && bx < 80 && by >= 0 && by < 80 && g_jChoke[by * 80 + bx]);
-		if (choke && !(jq_holding(b) && jq_next(b, &ox, &oy) && ox == mx && oy == my)) {
+		if (choke && !(jq_holding(b) && jq_next(b, &ox, &oy) && ox == mx && oy == my) && !(g_jSwapOkUntil[me] > g_btick)) {
 			g_bswapsBlocked++; g_bqSwapNo++;
+			jq_start_swap(me, b);   // (the mover puts it in the wait state: it waits there without walking steps)
 			if (g_blog && g_battleLog >= 1) blog("swap refused fig %d at %d,%d: fig %d at %d,%d waits (saved %d) in a choke", me, mx, my, b, bx, by, FIG(b)[0x2f]);
 			return 0;
 		}
@@ -14702,7 +14728,7 @@ static void battle_reset(void)
 	memset(g_jPosX, 0xff, sizeof g_jPosX); memset(g_jPosY, 0xff, sizeof g_jPosY); memset(g_jPosT, 0, sizeof g_jPosT);
 	memset(g_jChoke, 0, sizeof g_jChoke);   // (map_read marks them)
 	g_bqOurSteps = g_bqOurFrames = g_bqTimeouts = g_bqTimeoutsQueued = g_bqSwapNo = g_bqGate = g_bqLongest = g_bqRehold = 0;
-	memset(g_jGoT, 0, sizeof g_jGoT);
+	memset(g_jGoT, 0, sizeof g_jGoT); memset(g_jHoldB, 0, sizeof g_jHoldB); memset(g_jSwapOkUntil, 0, sizeof g_jSwapOkUntil);
 	memset(g_cSince, 0, sizeof g_cSince); memset(g_cAvoidUntil, 0, sizeof g_cAvoidUntil);
 	memset(g_cBest, 0, sizeof g_cBest); memset(g_cTarget, 0, sizeof g_cTarget); memset(g_cAvoid, 0, sizeof g_cAvoid);
 }

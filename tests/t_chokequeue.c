@@ -229,3 +229,32 @@ TEST(queue_held_again_at_once_keeps_its_standing_picture)
 	CHECK_EQ(FIG(1)[0x0d], 3);
 	CHECK_EQ(g_bqRehold, 1);
 }
+
+TEST(refused_swap_waits_without_walking_steps)
+{
+	t_unit(1, 1, 20, 20, 2); t_unit(2, 1, 21, 20, 2); t_q_queued(2);
+	*(int *)0x0052eff4 = 2;
+	FIG_CUR = 1; t_stub_ret = 2; g_btick = 1000; g_jPosT[2] = 1000;
+	g_jChoke[20 * 80 + 21] = 1;
+	CHECK_EQ(h_swapq(), 0);                     // refused...
+	FIG(1)[0x2f] = ST_MARCH; FIG(1)[0x31] = ST_WAIT; FIG(1)[0x30] = 1;   // ...so the mover has it wait
+	for (int s = 1; s < JIT_QUEUE_STEPS; s++) REQUIRE(t_q_step(1) == ST_WAIT);   // no walking steps behind it
+	CHECK_EQ(t_q_step(1), ST_MARCH);            // 2 s and the friend hasn't moved: given up...
+	FIG_CUR = 1;
+	CHECK_EQ(h_swapq(), 2);                     // ...and the swap is let through
+	CHECK_EQ(g_bqTimeouts, 1);
+}
+
+TEST(refused_swap_asks_again_when_the_friend_goes_on)
+{
+	t_unit(1, 1, 20, 20, 2); t_unit(2, 1, 21, 20, 2); t_q_queued(2);
+	*(int *)0x0052eff4 = 2;
+	FIG_CUR = 1; t_stub_ret = 2; g_btick = 1000; g_jPosT[2] = 1000;
+	g_jChoke[20 * 80 + 21] = 1;
+	CHECK_EQ(h_swapq(), 0);
+	FIG(1)[0x2f] = ST_MARCH; FIG(1)[0x31] = ST_WAIT; FIG(1)[0x30] = 1;
+	CHECK_EQ(t_q_step(1), ST_WAIT);
+	FIG(2)[0x31] = ST_MARCH;                    // the friend walks again
+	CHECK_EQ(t_q_step(1), ST_MARCH);
+	CHECK_EQ(g_bqTimeouts, 0);
+}
