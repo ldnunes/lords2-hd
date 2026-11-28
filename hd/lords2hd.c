@@ -10879,6 +10879,141 @@ static BOOL known_build(void)
 typedef void (__cdecl *show_frame_t)(int);
 static show_frame_t o_show_frame;
 
+// The battle minimap in the season ([Display] Seasons, with seasonal battle tiles in lords2hd\sprites).
+// The game draws each cell of the minimap as 2x2 pixels from small sheets of its own (FUN_004bc51a:
+// t2xbat1, or in a siege t2xstn1/2, t2xwod1/2), the same frame as the battlefield draws from its t32 sheet
+// (byte 3 of the cell's record; bits 2-4 of byte 2, 0 or 4, pick the first or the second sheet). Those are
+// summer colours. Where the battlefield's sheet is a seasonal one, each minimap pixel that still shows its
+// cell's ground gets, in the zoomed battle's HD layer, the seasonal tile's own colours: the means of the
+// four parts of the tile's quarter it stands for, one per HD pixel. Troops' dots and the view's frame stay
+// as the game drew them, and the layer counts only while the game's pixel is still that ground (g_btShadow).
+#define MS_MAX (192 * 192)                       // (the minimap is at most 96x96 cells, 2x2 pixels each)
+static DWORD g_msTab[2][256][16];                // per sheet and frame: the tile's 4x4 part means
+static BYTE g_msIdx[2][256][4];                  // the game's 2x2 minimap pixels for that frame
+static BYTE g_msHave[2][256];                    // 0 not looked at, 1 both known, 2 not usable
+static const BYTE *g_msData[2], *g_msSheet[2];   // the HD set and the game's sheet the tables are from
+static BYTE g_msOn[MS_MAX];                      // the minimap pixels stamped
+static int g_msFx, g_msFy, g_msW, g_msH, g_msN;  // where they are (the frame's pixels), how many
+
+// The HD data of the set the game's sprite buffer `buf` holds, if that set is a season's (<file>_<season>.bin).
+static const BYTE *season_set_of(const BYTE *buf)
+{
+	static const char *kSuffix[] = { "_spring", "_summer", "_autumn", "_winter" };
+	if (!buf) return NULL;
+	for (int i = 0; i < MAX_SPRITE_SETS; i++) {
+		if (g_spriteSets[i].buf != buf || !g_spriteSets[i].data) continue;
+		const char *u = strrchr(g_spriteSets[i].name, '_');
+		for (int k = 0; k < 4; k++) if (u && !lstrcmpiA(u, kSuffix[k])) return g_spriteSets[i].data;
+		return NULL;
+	}
+	return NULL;
+}
+
+// Frame f of an HD set (count; offsets; per frame WORD w, h, w*h palette indices, 2w x 2h BGRX): the mean
+// colour of each of its 4x4 parts (row by row), transparent pixels left out. FALSE: no such frame, or a part
+// that is all transparent.
+static BOOL ms_parts(const BYTE *data, int f, DWORD *part)
+{
+	if (!data || f < 0 || f >= *(const int *)data) return FALSE;
+	int off = ((const int *)data)[1 + f];
+	if (off <= 0) return FALSE;
+	const BYTE *p = data + off, *idx = p + 4;
+	int w = *(const WORD *)p, h = *(const WORD *)(p + 2);
+	if (w < 4 || h < 4 || w > 256 || h > 256) return FALSE;
+	const BYTE *hd = idx + w * h;
+	for (int k = 0; k < 16; k++) {
+		int x0 = (k & 3) * 2 * w / 4, x1 = ((k & 3) + 1) * 2 * w / 4, y0 = (k >> 2) * 2 * h / 4, y1 = ((k >> 2) + 1) * 2 * h / 4;
+		unsigned r = 0, g = 0, b = 0, n = 0;
+		for (int y = y0; y < y1; y++) for (int x = x0; x < x1; x++) {
+			if (!idx[(y / 2) * w + x / 2]) continue;
+			const BYTE *px = hd + ((size_t)y * 2 * w + x) * 4;
+			b += px[0]; g += px[1]; r += px[2]; n++;
+		}
+		if (!n) return FALSE;
+		part[k] = (r / n) << 16 | (g / n) << 8 | (b / n);
+	}
+	return TRUE;
+}
+
+static void ms_clear(void)
+{
+	for (int y = 0; y < g_msH && g_msN; y++) for (int x = 0; x < g_msW; x++) {
+		if (!g_msOn[y * g_msW + x]) continue;
+		g_msOn[y * g_msW + x] = 0; g_msN--;
+		int fx = g_msFx + x, fy = g_msFy + y;
+		if (!g_btValid || fx >= g_frameW || fy >= g_frameH) continue;
+		g_btValid[fy * g_frameW + fx] = 0;
+		if (g_btGnd) g_btGnd[fy * g_frameW + fx] = 0;
+		rows_dirty(g_btDirty, fy, fy + 1);
+	}
+	g_msN = 0;
+}
+
+// The stamps: the minimap (cw x ch cells of `stride` bytes at `cells`) is at ox, oy in the game's frame `fb`,
+// which is at bx, by in the patch's frame; sheet[k] the game's minimap sheets, set[k] the seasonal HD sets
+// (NULL: that sheet's cells stay as drawn).
+static void ms_stamp(const BYTE *fb, int pitch, int ox, int oy, int bx, int by, const BYTE *cells, int stride, int cw, int ch,
+	const BYTE *const *sheet, const BYTE *const *set)
+{
+	int w = 2 * cw, h = 2 * ch, fx0 = bx + ox, fy0 = by + oy;
+	if (fx0 != g_msFx || fy0 != g_msFy || w != g_msW || h != g_msH) { ms_clear(); g_msFx = fx0; g_msFy = fy0; g_msW = w; g_msH = h; }
+	for (int k = 0; k < 2; k++)
+		if (set[k] != g_msData[k] || sheet[k] != g_msSheet[k]) { memset(g_msHave[k], 0, sizeof g_msHave[k]); g_msData[k] = set[k]; g_msSheet[k] = sheet[k]; }
+	for (int r = 0; r < ch; r++) for (int c = 0; c < cw; c++) {
+		const BYTE *rec = cells + (size_t)(r * cw + c) * stride;
+		int kind = rec[2] & 0x1c, s = kind == 0 ? 0 : kind == 4 ? 1 : -1, f = rec[3];
+		BOOL use = s >= 0 && set[s] && sheet[s];
+		if (use && !g_msHave[s][f]) {
+			const BYTE *gr = sheet[s] + 8 + f * 16;
+			int off = mem_readable(gr, 16) && ((const short *)gr)[0] == 2 && ((const short *)gr)[1] == 2 ? *(const int *)(gr + 4) : 0;
+			BOOL ok = off > 0 && off < (1 << 20) && mem_readable(sheet[s] + off, 4) && ms_parts(set[s], f, g_msTab[s][f]);
+			if (ok) memcpy(g_msIdx[s][f], sheet[s] + off, 4);
+			g_msHave[s][f] = ok ? 1 : 2;
+		}
+		use = use && g_msHave[s][f] == 1;
+		for (int dy = 0; dy < 2; dy++) for (int dx = 0; dx < 2; dx++) {
+			int x = 2 * c + dx, y = 2 * r + dy, fx = fx0 + x, fy = fy0 + y, i = y * w + x;
+			if (fx < 0 || fy < 0 || fx >= g_frameW || fy >= g_frameH) continue;
+			BYTE v = fb[(oy + y) * pitch + ox + x];
+			BOOL hidden = FALSE; // under the patch's scrolls (settings, army): those stay as drawn
+			for (int o = 0; o < 2 && !hidden; o++) {
+				const SCROLL_OVL *sc = &g_ovl[o];
+				hidden = sc->on && ox + x >= sc->x && ox + x < sc->x + sc->w && oy + y >= sc->y && oy + y < sc->y + sc->h;
+			}
+			int f2 = fy * g_frameW + fx;
+			if (!use || hidden || v != g_msIdx[s][f][dy * 2 + dx]) { // not the ground (any more): the game's pixel
+				if (g_msOn[i]) { g_msOn[i] = 0; g_msN--; g_btValid[f2] = 0; if (g_btGnd) g_btGnd[f2] = 0; rows_dirty(g_btDirty, fy, fy + 1); }
+				continue;
+			}
+			const DWORD *pt = g_msTab[s][f];
+			DWORD q[4] = { pt[(2 * dy) * 4 + 2 * dx], pt[(2 * dy) * 4 + 2 * dx + 1], pt[(2 * dy + 1) * 4 + 2 * dx], pt[(2 * dy + 1) * 4 + 2 * dx + 1] };
+			DWORD *o = g_btLayer + (size_t)f2 * 4;
+			if (g_msOn[i] && g_btValid[f2] && g_btShadow[f2] == v && !memcmp(o, q, sizeof q)) continue; // as stamped
+			memcpy(o, q, sizeof q);
+			g_btShadow[f2] = v; g_btValid[f2] = 1;
+			if (g_btGnd) g_btGnd[f2] = 0;
+			rows_dirty(g_btDirty, fy, fy + 1);
+			if (!g_msOn[i]) { g_msOn[i] = 1; g_msN++; }
+		}
+	}
+}
+
+static void minimap_season_paint(void)
+{
+	BOOL ok = g_seasons && IN_BATTLE_NOW() && *(int *)0x004e5d58 == 2 && battle_zoom_on() && g_btLayer && g_btShadow && g_btValid && g_back;
+	const BYTE *set[2] = { NULL, NULL }, *sheet[2] = { *(const BYTE **)0x004e6584, *(const BYTE **)0x004e6568 };
+	if (ok) { set[0] = season_set_of(*(const BYTE **)0x004e5d78); set[1] = season_set_of(*(const BYTE **)0x004e6560); ok = set[0] || set[1]; }
+	BYTE *fb = *(BYTE **)0x004ea1a8, *cells = *(BYTE **)0x004e6574;
+	int pitch = *(int *)0x004eb274, stride = *(int *)0x004e5d50, cw = *(int *)0x004e6578, ch = *(int *)0x004e6570;
+	int ox = *(int *)0x004e5d68, oy = *(int *)0x004e5d60;
+	ok = ok && fb && cells && pitch > 0 && stride == 8 && cw > 0 && ch > 0 && cw <= 96 && ch <= 96 && ox >= 0 && oy >= 0 &&
+		ox + 2 * cw <= pitch && oy + 2 * ch <= GAME_H && pitch == g_back->pitch;
+	INT_PTR off = ok ? fb - g_back->bits : -1;
+	// (as for the outlines: once a battle is over the game frees its cell table while the screen is still up)
+	if (!ok || off < 0 || !mem_readable(cells, (size_t)cw * ch * stride) || !mem_readable(fb + oy * pitch, (size_t)2 * ch * pitch)) { ms_clear(); return; }
+	ms_stamp(fb, pitch, ox, oy, (int)(off % pitch), (int)(off / pitch), cells, stride, cw, ch, sheet, set);
+}
+
 // The battle minimap's troops ([Display] MinimapPop): the game draws each as a 2x2 dot of its owner's
 // colour (FUN_004bc51a, frames of t2_spri.pl8), and the black player's is mid-grey (index 0x31), the
 // grey of rock and walls. Here every troop gets a ring one screen pixel wide (half a game pixel: black;
@@ -10904,7 +11039,8 @@ static void minimap_dots_paint(void)
 {
 	g_miniW = 0;
 	minimap_rings_clear();
-	if (!g_miniPop || !IN_BATTLE_NOW() || *(int *)0x004e5d58 != 2 || !g_back || !g_primary || !g_primary->pal) return;
+	minimap_season_paint();
+	if (!g_miniPop ||!IN_BATTLE_NOW() || *(int *)0x004e5d58 != 2 || !g_back || !g_primary || !g_primary->pal) return;
 	BYTE *fb = *(BYTE **)0x004ea1a8, *cells = *(BYTE **)0x004e6574, *spr = *(BYTE **)0x004e5d40;
 	int pitch = *(int *)0x004eb274, stride = *(int *)0x004e5d50, cw = *(int *)0x004e6578, ch = *(int *)0x004e6570;
 	int ox = *(int *)0x004e5d68, oy = *(int *)0x004e5d60;
@@ -10981,6 +11117,9 @@ static void minimap_dots_paint(void)
 		if (bt) {
 			if (fx >= g_frameW || fy >= g_frameH) continue;
 			DWORD *o = g_btLayer + (fy * g_frameW + fx) * 4;
+			int si = fx - g_msFx, sj = fy - g_msFy; // the ground in the season (minimap_season_paint) stays round the ring
+			BOOL seasonal = g_msN && si >= 0 && si < g_msW && sj >= 0 && sj < g_msH && g_msOn[sj * g_msW + si];
+			for (int b = 0; b < 4; b++) if (seasonal && !(m >> b & 1)) q[b] = o[b];
 			o[0] = q[0]; o[1] = q[1]; o[2] = q[2]; o[3] = q[3];
 			g_btShadow[fy * g_frameW + fx] = v; g_btValid[fy * g_frameW + fx] = 1;
 			if (g_btGnd) g_btGnd[fy * g_frameW + fx] = 0;
