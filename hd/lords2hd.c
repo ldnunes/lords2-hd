@@ -8226,7 +8226,7 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 		}
 	}
 	if (msg == WM_KEYDOWN && bc_key(wp, (lp & 0x40000000) != 0)) return 0;   // Modern battle controls: Esc, 1-9, F2
-	if (msg == WM_CHAR && bc_char(wp)) return 0;                             // and H / V for several groups
+	if (msg == WM_CHAR && bc_char(wp)) return 0;                             // and its letters (WASD is off there)
 	if (msg == WM_LBUTTONDOWN || msg == WM_RBUTTONDOWN) bc_press(msg == WM_RBUTTONDOWN);
 	if (msg == WM_MOUSEWHEEL && (cz_wheel(wp, lp) || wz_wheel(wp, lp))) return 0;   // the county map or a battle's field: the wheel zoom
 	if (msg == WM_LBUTTONDOWN || msg == WM_LBUTTONUP) {   // the army bar's cards: theirs, not the game's (press and release)
@@ -11413,7 +11413,7 @@ _Static_assert(RU_COUNT <= 16, "the campaign fixes reach the battle controls' ru
 #define RU_FIX_MASK ((1u << RU_COUNT) - 1)
 static int g_battleControls = BC_CLASSIC;        // [Game] BattleControls
 static int g_hostBattleControls = BC_HOST_ANY;   // [Game] HostBattleControls
-static BOOL g_bcModernCan = TRUE;   // this ddraw can play Modern's orders (the Modern code clears it if its hooks fail)
+static BOOL g_bcModernCan = FALSE;  // this ddraw can play Modern in multiplayer: not yet (Modern's orders go to this PC only, not out as the game's order 0x43), so every multiplayer battle is Classic
 static const char *const kBcName[] = { "Classic", "Modern" };
 static const char *const kBcHostName[] = { "Any", "Classic", "Modern" };
 // "Modern" (any case) or "1" (the first Modern slice's ini) is Modern; anything else, or nothing, Classic
@@ -11456,7 +11456,7 @@ static void bc_describe(char *s, size_t n, BOOL known, DWORD rules, int own)
 	else if (modern && lock) snprintf(s, n, "Modern for everyone (locked by the host; your own setting: %s)", kBcName[own]);
 	else if (lock) snprintf(s, n, "Classic for everyone (locked by the host; your own setting: %s)", kBcName[own]);
 	else if (modern) snprintf(s, n, "each player's own (you: %s)", kBcName[you]);
-	else snprintf(s, n, "Classic for everyone (not every player can play Modern: another version of the patch or none)");
+	else snprintf(s, n, "Classic for everyone (not every player can play Modern: this version plays it in single player only, or another version of the patch or none)");
 }
 
 // Multiplayer order pacer, for Modern battle controls. In multiplayer the game's order (network command 0x43,
