@@ -248,7 +248,7 @@ as they are.
 ## Settings
 
 Press **F10** in the game: a scroll lists the settings on six tabs, Display, Performance, Quality
-of life, Battles, Battle screen and Movement (Tab switches them); click a line (or use the arrow keys
+of life, Battles, HUD (the battle screen) and Movement (Tab switches them); click a line (or use the arrow keys
 and Enter) to change it, right-click to close. Most changes apply at once; those marked * (widescreen,
 battle zoom-out, drawing on the graphics card or the processor) after a restart, and the battle fixes,
 the battle controls, A* routes, group speed and the waits after chokes from the next battle. A switch
@@ -290,11 +290,11 @@ with **Mod Menu**, as in Jen's Mod Manager, with the game's help below it.
 | Battles | Battle zoom-out * | On, Off | On | `BattleZoom` |
 | Battles | Wheel zoom | Up to 2x (normal size), Up to 4x, Off | Up to 2x | `WheelZoom` |
 | Battles | Minimap outlines | On, Off | Off | `MinimapPop` |
-| Battle screen | Battle controls | Classic, Modern | Classic | `BattleControls` |
-| Battle screen | Army bar | On, Off | On | `ArmyBar` |
-| Battle screen | Strength gauge | On, Off | On | `StrengthGauge` |
-| Battle screen | Battle report | On, Off | On | `BattleReport` |
-| Battle screen | Battle speed keys | On, Off | On | `BattleSpeedKeys` |
+| HUD | Battle controls | Classic, Modern | Classic | `BattleControls` |
+| HUD | Army bar | On, Off | On | `ArmyBar` |
+| HUD | Strength gauge | On, Off | On | `StrengthGauge` |
+| HUD | Battle report | On, Off | On | `BattleReport` |
+| HUD | Battle speed keys | On, Off | On | `BattleSpeedKeys` |
 | Movement | A* routes | On, Off | On | `PathAStar` |
 | Movement | Group speed | On, Off | On | `GroupSpeed` |
 | Movement | Waits after chokes | On, Off | On | `ChokeWait` |

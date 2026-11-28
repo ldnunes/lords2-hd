@@ -4696,7 +4696,7 @@ static BOOL menu_design(int i) { return i >= M_JEN_DESIGN && i <= M_JEN_DESIGN_L
 #define TAB_COSTS 11
 #define TAB_FIXES 12
 static BOOL g_menuMods;   // the open panel is the Jen With a B's Mods one
-static const char *const kMenuTab[MENU_TABS] = { "Display", "Performance", "Quality of life", "Battles", "Battle screen",
+static const char *const kMenuTab[MENU_TABS] = { "Display", "Performance", "Quality of life", "Battles", "HUD",
 	"Movement", "Game", "Economy", "Buildings", "Units", "Unit stats", "Unit costs", "Fixes" };
 static const int kMenuTabItems[MENU_TABS][MENU_ROWS + 1] = { // -1 ends a tab
 	{ M_SCREENS, M_TILES, M_TEXT, M_WAVES, M_WIDE, M_COUNTY, M_SEASONS, -1 },
@@ -9785,7 +9785,7 @@ static void menu_scroll_draw(void)
 	if (!menu_tab_shown(g_menuTab)) menu_set_tab(0);
 	{ // the tabs side by side, spaced by their own widths; the open one red and underlined. With the
 	  // fifth (Jen With a B's Mods) they may not fit: the gaps shrink, then the small lettering is used.
-		int tw[MENU_TABS], total = 0, sum = 0, gap = 18, shown = menu_tabs_shown(), room = MS_W - 40;
+		int tw[MENU_TABS], total = 0, sum = 0, gap = 18, shown = menu_tabs_shown(), room = MS_W - 28;
 		void *tf = body;
 		for (int pass = 0; pass < 2; pass++) {
 			sum = 0;
@@ -16262,7 +16262,7 @@ static void __cdecl h_route_search(int mode, int sx, int sy, int dx, int dy)
 }
 
 // ---------------------------------------------------------------------------------------------
-// The F10 panel's rows for the 1.8.0 battle settings (its Battle screen and Movement tabs), each written to
+// The F10 panel's rows for the 1.8.0 battle settings (its HUD and Movement tabs), each written to
 // lords2hd.ini at once under the key the patch reads at start-up. The battle screen's bar, gauge and report, the
 // speed keys, the catapult stop and Mop-Up archers act at once; the controls, A* routes, group speed and the waits
 // after chokes from the next battle (battle_reset, bc_sync). A switch whose hooks didn't go in at start-up (it was
