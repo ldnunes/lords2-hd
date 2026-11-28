@@ -93,7 +93,9 @@ A charging unit picks the nearest enemy it can walk to and keeps chasing until t
 | --- | --- | --- |
 | Next target | A unit whose target falls goes after the nearest enemy instead of standing idle. | — |
 | Pick by walking | Nearest by walking distance; not one on a wall, across water or a level up. Archers still count at half distance, and each unit already on a target makes it count 2 cells further (both from the original). | Up to 4 walking searches per step; past that, the game's own pick by straight distance |
-| Give up | A target it can't reach, or a close one it isn't getting to, is dropped and avoided. | Close = a walk of 6 or less, no closer for 2 s (2 or less: 1 s); avoided for 4 s |
+| Give up | A target it can't reach, or a close one it isn't getting to, is dropped and avoided. It remembers the last 3 it gave up on; with only those left, it goes for one again at its next check instead of standing. | Close = a walk of 6 or less, no closer for 2 s (2 or less: 1 s); avoided for 4 s; check every 16 steps |
+| Closed-in enemies | An enemy with no way in is skipped: every cell round it, and round any of its own men it stands with, taken by the chaser's own side. The game's route to it fails. A chasing unit that isn't charging may still take one. | — |
+| Failed route | The game makes a unit whose route fails wait ~4.9 s. A charging unit waits ~0.2 s, then picks another target and leaves that one for 2 s. Boxed in by its own men, it tries the same target again. Every other unit waits as in the game. | ~16 steps instead of ~400 |
 | Far targets | Knights and macemen may go round for a target. Slower units drop a target that is too far round, checked while they chase, and take a closer one within their limit; with none, they keep the nearest (built 65761eb). | Knights and macemen: a walk up to 60. Others: up to twice the straight line plus 10 |
 | Back to chasing | An idle unit of a charging group starts chasing again. | Every 16 steps |
 | Your orders | A box selection keeps the charge; your move or attack order ends it, so the group obeys. | — |
