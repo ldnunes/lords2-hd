@@ -15102,9 +15102,11 @@ static void ab_draw(DWORD *px, int w, int h, int s, BOOL keep)
 		for (int k = 0; k < AB_KINDS; k++) rows += v.start[0][k] || v.start[1][k];
 		int W = 440, H = 48 + 32 + 16 * rows + 4 + 18 + 22;   // title, the heads, the rows, the line, all men, the hint
 		int x0 = (fw - W) / 2, y0 = 48 + (2 * GAME_H - 48 - H) / 2;
-		// beside the game's result scroll when the field has room for it (its right edge: FUN_00423241's 464, shifted)
+		// beside the game's result scroll (FUN_00423241's 16 .. 464, shifted): to its right when the field has room
+		// there, else to its left, at worst over its margin (its video and words start further in)
 		int sx, sy, spw;
 		if (ab_game_p(464 - battle_end_shift(), 100, &sx, &sy, &spw) && sx + 10 + W + 10 <= fw) x0 = sx + (fw - sx - W) / 2;
+		else if (ab_game_p(16 - battle_end_shift(), 100, &sx, &sy, &spw) && sx < x0 + W) x0 = max(8, sx - 10 - W);
 		if (ab_band(&cv, px, w, h, s, y0, y0 + H)) {
 			ab_fill(&cv, x0, y0, x0 + W, y0 + H, 0x18120c, 225);
 			ab_frame_box(&cv, x0, y0, x0 + W, y0 + H, 2, 0xc8a050);
