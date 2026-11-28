@@ -60,7 +60,6 @@ These stop units stepping back and forth and keep groups together; both sides fo
 | Wait for a friend | JitterFix | Both | A unit whose next cell holds a walking friend waits for it instead of turning back. |
 | Queue at a choke | JitterFix | Both | A unit held behind a friend stands still (no walking step each time it checks). It waits as long as the queue in front keeps moving; it gives up and looks for another way only when the friend ahead stands for 1 s or the queue hasn't moved for 2 s. |
 | No swap in a choke | JitterFix | Both | On a bridge, in a gap or within 3 cells of a gate, a unit doesn't swap places with a waiting friend (unless that friend waits for its cell); it waits too, and may swap after 2 s if nothing moved. |
-| Gate out of reach | JitterFix | Both | A unit sent to a gate it can't reach (closed or blocked) stops at the nearest cell it can reach, at about the gate's height, instead of searching again and again. |
 | No swapping back | JitterFix | Both | A unit may swap places once per 64 steps, and the same two units not again within 5 s. Within 3 cells of its place, behind a groupmate, it just stops. |
 | Stop beside a taken place | JitterFix | Both | A unit whose place is taken stops next to it instead of circling it. |
 | Fight the live enemy | JitterFix | Both | A unit next to a dying enemy fights the live one beside it instead of sidestepping. |
