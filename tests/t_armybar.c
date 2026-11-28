@@ -15,11 +15,12 @@ static BYTE *t_ab_fig(int i, int side, int type, int group, int men, int state)
 }
 static void t_ab_off(void) { g_abBar = g_abGauge = g_abReport = FALSE; }
 
-TEST(armybar_switches_are_off_by_default_and_then_do_nothing)
+TEST(armybar_switches_are_on_by_default_and_off_do_nothing)
 {
 	DeleteFileA(g_iniPath);
 	read_settings();
-	CHECK(!g_abBar); CHECK(!g_abGauge); CHECK(!g_abReport);
+	CHECK(g_abBar); CHECK(g_abGauge); CHECK(g_abReport);   // (on by default since 2026-11-28)
+	t_ab_off();
 	*(int *)0x0057c8fc = 2; *(int *)0x0052af94 = 3; *(BYTE *)0x004eac50 = 41; *(int *)0x0057c8cc = 1;   // a battle on the field
 	t_ab_fig(1, 1, 3, 7, 32, ST_IDLE);
 	LONG seq = g_abSeq;

@@ -254,9 +254,9 @@ static void read_settings(void)
 	if (g_statsOn < 0 || g_statsOn > 2) g_statsOn = 0;
 	if (GetPrivateProfileIntA("Debug", "Stats", 0, g_iniPath)) g_statsOn = 2;
 	g_miniPop = GetPrivateProfileIntA("Display", "MinimapPop", 0, g_iniPath) != 0;
-	g_abBar = GetPrivateProfileIntA("Display", "ArmyBar", 0, g_iniPath) != 0;
-	g_abGauge = GetPrivateProfileIntA("Display", "StrengthGauge", 0, g_iniPath) != 0;
-	g_abReport = GetPrivateProfileIntA("Display", "BattleReport", 0, g_iniPath) != 0;
+	g_abBar = GetPrivateProfileIntA("Display", "ArmyBar", 1, g_iniPath) != 0;
+	g_abGauge = GetPrivateProfileIntA("Display", "StrengthGauge", 1, g_iniPath) != 0;
+	g_abReport = GetPrivateProfileIntA("Display", "BattleReport", 1, g_iniPath) != 0;
 	if (g_abBar || g_abGauge || g_abReport) logf_("battle display: army bar %d, strength gauge %d, battle report %d", g_abBar, g_abGauge, g_abReport);
 	g_wheelZoom = max(0, min(2, (int)GetPrivateProfileIntA("Display", "WheelZoom", 1, g_iniPath)));
 	g_countyZoom = GetPrivateProfileIntA("Display", "CountyZoom", 1, g_iniPath) != 0;
@@ -13242,8 +13242,8 @@ static int mover_jit(int p1)   // JitterFix's part of the mover hook (h_mover be
 }
 
 // ---------------------------------------------------------------------------------------------
-// Group speed ([Game] GroupSpeed=1) and waits after chokes ([Game] ChokeWait=1): 1.8.0 A4 and A5. Both off by
-// default (they change how battles play), single player only, both sides, decided at a battle's start.
+// Group speed ([Game] GroupSpeed=1) and waits after chokes ([Game] ChokeWait=1): 1.8.0 A4 and A5. Both on by
+// default (they change how battles play: your choice, 2026-11-28), single player only, both sides, decided at a battle's start.
 // A unit's speed is its move delay +0x189: the mover FUN_0048f1dd moves it 2 sixteenths of a cell (+0x32, the
 // cell is reached at 17) every delay + 1 calls (+0x33 counts them), so a cell takes 8 x (delay + 1) logic steps:
 // knights and maces 0-1, peasants, archers and crossbowmen 2, swordsmen 3, pikemen 4. A group sent off together
@@ -16643,7 +16643,7 @@ static void battle_reset(void)
 }
 
 // ---------------------------------------------------------------------------------------------
-// Army bar, strength gauge and battle report ([Display] ArmyBar, StrengthGauge, BattleReport; all off by default).
+// Army bar, strength gauge and battle report ([Display] ArmyBar, StrengthGauge, BattleReport; all on by default).
 // The HD layer draws them over the battle picture from a reading of the figures; nothing in the game changes,
 // except a click on a card, which selects that group the way the game's stored-selection keys 1-9 do
 // (FUN_0043c910): the group's figures become the player's selection mask (FUN_00479473, the game's own builder of
@@ -17964,8 +17964,8 @@ static void install_game_fixes(void)
 	g_fixPathCounters = GetPrivateProfileIntA("Game", "PathCountersFix", 1, g_iniPath) != 0;
 	logf_("path counters fix %s", g_fixPathCounters ? "on" : "off");
 	g_fixAStar = GetPrivateProfileIntA("Game", "PathAStar", 1, g_iniPath) != 0;
-	g_fixGroupSpeed = GetPrivateProfileIntA("Game", "GroupSpeed", 0, g_iniPath) != 0;
-	g_fixChokeWait = GetPrivateProfileIntA("Game", "ChokeWait", 0, g_iniPath) != 0;
+	g_fixGroupSpeed = GetPrivateProfileIntA("Game", "GroupSpeed", 1, g_iniPath) != 0;
+	g_fixChokeWait = GetPrivateProfileIntA("Game", "ChokeWait", 1, g_iniPath) != 0;
 	g_aiLevelSet = GetPrivateProfileIntA("Game", "BattleAI", 0, g_iniPath);
 	if (g_aiLevelSet < 0 || g_aiLevelSet >= AI_LEVELS) g_aiLevelSet = 0;
 	g_aiParts = GetPrivateProfileIntA("Debug", "AiParts", AI_ALL, g_iniPath);
@@ -18100,7 +18100,7 @@ static void install(void)
 	install_game_fixes();
 	static const BYTE kStepsPrologue[] = { 0x55, 0x8B, 0xEC, 0x83, 0xEC, 0x18 }; // push ebp; mov ebp,esp; sub esp,18h
 	hook_code((BYTE *)0x004bb978, kStepsPrologue, sizeof kStepsPrologue, h_logic_steps, &o_logic_steps);
-	g_bsKeys = GetPrivateProfileIntA("Game", "BattleSpeedKeys", 0, g_iniPath) != 0 && o_logic_steps;   // (they count the steps there)
+	g_bsKeys = GetPrivateProfileIntA("Game", "BattleSpeedKeys", 1, g_iniPath) != 0 && o_logic_steps;   // (they count the steps there)
 	logf_("battle speed keys %s", g_bsKeys ? "on" : "off");
 	if (memcmp((BYTE *)0x0040e8bb, kBlockPrologue, sizeof kBlockPrologue) == 0)
 		hook_code((BYTE *)0x0040e8bb, kBlockPrologue, sizeof kBlockPrologue, h_game_frame, &o_game_frame);
