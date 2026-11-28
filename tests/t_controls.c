@@ -58,6 +58,7 @@ static void t_bc_end(void)
 	gp_order = (void *)0x00479e90; gp_select = (void *)0x00478987; gp_sound = (void *)0x00499cb1; gp_recall = NULL;
 	o_select = NULL; o_bc_box = NULL; o_click_order = o_right_click = NULL; o_bc_draw = NULL; o_bc_bar = NULL;
 	g_remote = FALSE; g_remoteMods = 0;
+	g_bcArmed = g_bcArmClick = FALSE; g_bcArmUsedT = 0;
 }
 
 TEST(controls_classic_is_the_default_and_modern_waits_for_the_next_battle)
@@ -396,6 +397,36 @@ TEST(controls_modern_letters_send_the_new_orders)   // S stop, H hold, F hold fi
 	bc_command();
 	CHECK_EQ(order_queued(5, NULL, NULL), 1); CHECK_EQ(order_queued(6, NULL, NULL), 1);
 	g_remoteMods = 0; g_remote = FALSE;
+	ord_reset();
+	o_order = keepOrder; g_ordOn = keepOn;
+	t_bc_end();
+}
+
+TEST(controls_modern_attack_move_click_never_deselects)   // its release, even one seen late (in multiplayer at the carry-out)
+{
+	order_t keepOrder = o_order;
+	BOOL keepOn = g_ordOn;
+	t_bc_battle(TRUE);
+	t_bc_army();
+	o_order = t_order_stub; g_ordOn = TRUE; ord_reset();
+	GRP_S(5, 0x1e) = 11; GRP_S(5, 0x20) = 10;
+	*(int *)0x0057a0cc = 0; *(int *)0x00553c6c = 0;
+	BYTE g5[0x51] = { 0 }; g5[5] = 1;
+	bc_apply(g5, TRUE);
+	*(int *)0x005651d0 = 1; *(BYTE *)0x004e65d8 = 1; *(int *)0x00553078 = 3;
+	bc_press(FALSE);
+	CHECK(bc_char('a'));
+	BC_CELL_X = 30; BC_CELL_Y = 20; *(int *)0x005533b8 = 0;
+	CHECK_EQ(h_click_order(), 1);                 // the click: the attack-move
+	CHECK(order_attacking(5, NULL, NULL));
+	CHECK(t_bc_sel(1));
+	g_bcArmUsedT -= 2000;                         // its release, 2 s on: still not a deselect
+	CHECK_EQ(h_click_order(), 1);
+	h_bc_box(BC_SIDE, 1, 0, 0, 100, 100, 116, 116);   // nor a box
+	CHECK(t_bc_sel(1));
+	bc_press(FALSE);                              // the next left click on the ground deselects
+	CHECK_EQ(h_click_order(), 1);
+	for (int i = 1; i <= 5; i++) CHECK(!t_bc_sel(i));
 	ord_reset();
 	o_order = keepOrder; g_ordOn = keepOn;
 	t_bc_end();

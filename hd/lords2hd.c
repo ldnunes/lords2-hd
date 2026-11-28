@@ -13973,6 +13973,8 @@ static BOOL g_bcDrag; static int g_bcDragX, g_bcDragY;   // the right button wen
 static DWORD g_bcClickT; static int g_bcClickType;       // the last click on a man of yours: when, his kind (a double click)
 #define BC_LINE_MIN 3                // a right drag at least this many cells long: the groups stand along it
 static BOOL g_bcArmed; static DWORD g_bcArmUsedT;        // A was pressed: the next click on the field is an attack-move
+static BOOL g_bcArmClick;   // that click gave the attack-move: its release (also one the game sees late, as in multiplayer when the
+                            // order is carried out) neither deselects nor boxes, until the next left press
 // Modern's letter keys (SC2's): A attack-move (then a click on the field), S stop, H hold, F hold fire on / off,
 // K skirmish on / off, L line and C column (the game's own H and V, which V still is), for every selected group.
 enum { BCA_NONE, BCA_ATTACK, BCA_STOP, BCA_HOLD, BCA_HOLDFIRE, BCA_SKIRMISH, BCA_LINE, BCA_COLUMN };
@@ -14132,6 +14134,7 @@ static void bc_deselect(void)
 // A button went down: the left: what is selected (Shift adds to it); the right: the cell, where a drag starts
 static void bc_press(BOOL right)
 {
+	if (!right) g_bcArmClick = FALSE;   // a new left click: the one that gave an attack-move is over
 	if (!bc_input()) return;
 	if (!right) { bc_groups(g_bcPrev); return; }
 	g_bcDrag = BC_ON_FIELD;
@@ -14550,8 +14553,8 @@ static void __cdecl h_bc_box(unsigned player, int final, int vc, int vr, int x0,
 {
 	if (!bc_modern() || player != (unsigned)BC_PLAYER) { o_bc_box(player, final, vc, vr, x0, y0, x1, y1); return; }
 	if (BC_MP && *(BYTE *)0x004eac50 == ')') final = 1;
-	if (g_bcArmed || GetTickCount() - g_bcArmUsedT < 400) {   // A, then a left click: the attack-move (the selection stays)
-		if (final && g_bcArmed && abs(x1 - x0) < 0x19 + 16 && abs(y1 - y0) < 0x19 + 16 && BC_ON_FIELD) { bc_command(); g_bcArmUsedT = GetTickCount(); }
+	if (g_bcArmed || g_bcArmClick || GetTickCount() - g_bcArmUsedT < 400) {   // A, then a left click: the attack-move (the selection stays)
+		if (final && g_bcArmed && abs(x1 - x0) < 0x19 + 16 && abs(y1 - y0) < 0x19 + 16 && BC_ON_FIELD) { bc_command(); g_bcArmUsedT = GetTickCount(); g_bcArmClick = TRUE; }
 		else if (final) g_bcArmed = FALSE;   // (a box instead: no attack-move)
 		return;
 	}
@@ -14587,8 +14590,8 @@ typedef int (__cdecl *bc_int_t)(void);
 static bc_int_t o_click_order, o_right_click;
 static int __cdecl h_click_order(void)
 {
-	if (bc_modern() && g_bcArmed && BC_ON_FIELD) { bc_command(); g_bcArmUsedT = GetTickCount(); return 1; }   // A, then a left click
-	if (bc_modern() && GetTickCount() - g_bcArmUsedT < 400) return 1;   // (the same click, its box already took it)
+	if (bc_modern() && g_bcArmed && BC_ON_FIELD) { bc_command(); g_bcArmUsedT = GetTickCount(); g_bcArmClick = TRUE; return 1; }   // A, then a left click
+	if (bc_modern() && (g_bcArmClick || GetTickCount() - g_bcArmUsedT < 400)) return 1;   // (the same click: its box already took it)
 	if (bc_modern() && BC_ON_FIELD && !BC_HOVER_SEL && !BC_HOVER && *(BYTE *)0x004e65d8 && BC_SEL_N && !*(int *)0x00553c6c) {
 		bc_deselect();
 		return 1;
