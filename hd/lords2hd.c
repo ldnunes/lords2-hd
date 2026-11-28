@@ -11279,6 +11279,9 @@ typedef struct { BYTE live, side, type, state, saved, wait, sub, face, frame, pa
 	short x, y, dx, dy, group, men, pathLeft; } fig_snap;
 static fig_snap g_snap[81];
 static unsigned g_btick, g_bsecTick;
+static unsigned g_bwSteps, g_bwFrames, g_bwBlips;   // (battle log: waiting pictures, battle_second)
+static BYTE g_bwState2[81];                          // each figure's state two snapshots back, and its cell then
+static short g_bwX2[81], g_bwY2[81];
 static int g_bnum;
 static unsigned g_twitch[81], g_twitchSec[81], g_traceUntil[81], g_idleSince[81], g_lastMove[81];
 static short g_prevX[81], g_prevY[81];
@@ -11552,6 +11555,7 @@ static void battle_second(const fig_snap *n)
 		for (int k = 0; k < 6; k++) h = (h ^ (unsigned)v[k]) * 16777619u;
 	}
 	blog("hash %08x", h);
+	blog("waiting pictures (battle so far): %u steps, picture changed %u, wake blips %u", g_bwSteps, g_bwFrames, g_bwBlips);
 	char tw[300] = "", *q = tw;
 	for (int i = 1; i < 0x51 && q < tw + sizeof tw - 12; i++) if (g_twitchSec[i]) q += sprintf(q, " %d:%u", i, g_twitchSec[i]);
 	blog("sec side%d %d side%d %d | moving %d waiting %d idle %d chasing %d melee %d | swaps %d edge-walks %d not-found %d dropped %d waits %d twitches %d held %d swaps-blocked %d targets %d woken %d gave-up %d engaged %d let-go %d resyncs %d support %d fire %d [%s] | groups%s",
@@ -14516,6 +14520,8 @@ static void __cdecl h_route_search(int mode, int sx, int sy, int dx, int dy)
 static void battle_reset(void)
 {
 	g_btick = 0;
+	g_bwSteps = g_bwFrames = g_bwBlips = 0; memset(g_bwState2, 0, sizeof g_bwState2);
+	memset(g_bwX2, 0xff, sizeof g_bwX2); memset(g_bwY2, 0xff, sizeof g_bwY2);
 	if (!pathcounters_apply(fix_on(g_fixPathCounters)) && g_fixPathCounters) g_fixPathCounters = FALSE, logf_("path counters fix: not the code we know, off");
 	g_aStarOn = fix_on(g_fixAStar) && o_route_search;
 	g_ncross = 0; memset(g_asCross, 0, sizeof g_asCross); memset(g_asPhase, 0, sizeof g_asPhase); memset(g_asSince, 0, sizeof g_asSince); memset(g_asIn, 0, sizeof g_asIn);
@@ -14590,6 +14596,14 @@ static void __cdecl h_fig_loop(void)
 		if (!c->live && !o->live) continue;
 		if (c->live != o->live) { blog("fig %d %s", i, c->live ? "appears" : "removed"); continue; }
 		BOOL moved = c->x != o->x || c->y != o->y;
+		// waiting pictures: every step a figure waits (state 1 before or after the step) in one cell, how often
+		// its picture changed; and wake blips: waiting, one step in another state, waiting again, in one cell
+		if (!moved && (o->state == 1 || c->state == 1)) {
+			g_bwSteps++;
+			if (c->frame != o->frame) g_bwFrames++;
+			if (c->state == 1 && o->state != 1 && g_bwState2[i] == 1 && g_bwX2[i] == c->x && g_bwY2[i] == c->y) g_bwBlips++;
+		}
+		g_bwState2[i] = o->state; g_bwX2[i] = o->x; g_bwY2[i] = o->y;
 		if (moved) {
 			// a swap: someone else went from our new cell to our old one this step
 			for (int j = i + 1; j < 0x51; j++)
