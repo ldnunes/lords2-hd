@@ -123,6 +123,29 @@ TEST(armybar_digging_mixed_names_and_keys)
 	CHECK_EQ(c[0].state, AB_MOVING);
 	for (int k = 0; k < 10; k++) memset(BC_STORED(k), 0, 0x18);
 }
+
+TEST(armybar_names_each_siege_engine)
+{
+	for (int k = 0; k < 10; k++) memset(BC_STORED(k), 0, 0x18);
+	for (int i = 1; i < 0x51; i++) FIG(i)[0x2c] = 0;
+	t_ab_fig(1, 1, 7, 1, 0, ST_IDLE); t_ab_fig(2, 1, 7, 1, 0, ST_IDLE);   // two catapults
+	t_ab_fig(3, 1, 8, 2, 0, ST_IDLE);                                     // a siege tower
+	t_ab_fig(4, 1, 9, 3, 0, ST_IDLE);                                     // a battering ram
+	t_ab_fig(5, 1, 10, 4, 0, ST_IDLE);                                    // the defender's boiling oil
+	t_ab_fig(6, 1, 3, 5, 30, ST_IDLE);                                    // swordsmen: no engine
+	static ab_fig f[81];
+	ab_card c[AB_MAX];
+	ab_take(f, 1);
+	REQUIRE(ab_cards(NULL, f, 1, c, AB_MAX) == 5);
+	CHECK_EQ(c[0].engine, 7); CHECK_EQ(c[0].men, 2); CHECK_EQ(c[1].engine, 8); CHECK_EQ(c[2].engine, 9);
+	CHECK_EQ(c[3].engine, 10); CHECK_EQ(c[4].engine, 0);
+	char name[40];
+	ab_card_name(&c[0], name, sizeof name); CHECK(!strcmp(name, "Catapults"));
+	ab_card_name(&c[1], name, sizeof name); CHECK(!strcmp(name, "Siege towers"));
+	ab_card_name(&c[2], name, sizeof name); CHECK(!strcmp(name, "Battering rams"));
+	ab_card_name(&c[3], name, sizeof name); CHECK(!strcmp(name, "Boiling oil"));
+	ab_card_name(&c[4], name, sizeof name); CHECK(!strcmp(name, "Swordsmen"));
+}
 TEST(armybar_full_strength_keeps_the_fallen_until_the_group_is_gone)
 {
 	static ab_track t;

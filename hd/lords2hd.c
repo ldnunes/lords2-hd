@@ -16968,8 +16968,14 @@ static const char *const kAbBadge[AB_KINDS] = { "Pe", "Xb", "Ma", "Sw", "Pk", "A
 enum { AB_IDLE, AB_MOVING, AB_SHOOTING, AB_FIGHTING, AB_DIGGING };
 static const char *const kAbState[5] = { "Idle", "Moving", "Shooting", "Fighting", "Digging" };
 static const char *const kAbShort[AB_KINDS] = { "Peasants", "Crossbows", "Maces", "Swords", "Pikes", "Archers", "Knights", "Engines" };   // in a mixed group's name
+// Siege engines by type (7 catapult: CatapultStop's; 8 siege tower; 9 battering ram, docs\1.8.0\a8-siege-ai.md and
+// Owen's siege log; 10 the defender's boiling oil, its handler 0x48e8b8): a card's name, badge and count's word.
+static const char *const kAbEngine[4] = { "Catapults", "Siege towers", "Battering rams", "Boiling oil" };
+static const char *const kAbEngBadge[4] = { "Ca", "To", "Ra", "Oi" };
+static const char *const kAbEngOne[4][2] = { { "catapult", "catapults" }, { "tower", "towers" }, { "ram", "rams" }, { "cauldron", "cauldrons" } };
+static BOOL ab_engine_known(int t) { return t >= 7 && t <= 10; }
 typedef struct { BYTE side, type, state, saved, ranged, reload, sel; WORD keys; short group, men, x, y; } ab_fig;   // side 0: an empty slot; keys: bit k, in stored selection k (key k + 1)
-typedef struct { short group, kind, kind2, mixed, men, full, figs, first, state, sel, key; DWORD flash; } ab_card;   // kind2: the second kind (mixed), -1 none; key: 1-9, 0 none
+typedef struct { short group, kind, kind2, mixed, men, full, figs, first, state, sel, key, engine; DWORD flash; } ab_card;   // kind2: the second kind (mixed), -1 none; key: 1-9, 0 none; engine: the siege engines' type (7-10), 0 none
 typedef struct {   // a battle's figures since its start: each slot's figure as it appeared, and its last group
 	BYTE was[81], seen[81], side[81], kind[81];
 	short start[81], group[81];
@@ -17053,7 +17059,8 @@ static int ab_card_state(int figs, int melee, int moving, int shooting, int digg
 static int ab_cards(const ab_track *t, const ab_fig *f, int me, ab_card *out, int max)
 {
 	int men[81] = { 0 }, figs[81] = { 0 }, first[81] = { 0 }, melee[81] = { 0 }, moving[81] = { 0 }, shoot[81] = { 0 }, sel[81] = { 0 }, full[81] = { 0 };
-	int dig[81] = { 0 }, keys[81];
+	int dig[81] = { 0 }, keys[81], eng[81][4];
+	memset(eng, 0, sizeof eng);
 	int kv[81][AB_KINDS];
 	memset(kv, 0, sizeof kv);
 	for (int g = 0; g < 81; g++) keys[g] = 0x1ff;   // the keys every figure of the group is stored under
@@ -17071,6 +17078,7 @@ static int ab_cards(const ab_track *t, const ab_fig *f, int me, ab_card *out, in
 		if ((a->ranged && a->reload) || st == 17) shoot[g]++;    // a shot in the last 120 steps (+0x182), an ordered shot
 		if (a->sel) sel[g]++;
 		keys[g] &= a->keys;
+		if (ab_engine_known(a->type)) eng[g][a->type - 7]++;
 	}
 	if (t) for (int i = 1; i < 0x51; i++)
 		if (t->seen[i] && t->side[i] == me && t->group[i] >= 0 && t->group[i] <= 80) full[t->group[i]] += t->start[i];
@@ -17087,6 +17095,7 @@ static int ab_cards(const ab_track *t, const ab_fig *f, int me, ab_card *out, in
 		c->kind = (short)best; c->kind2 = (short)second; c->mixed = (short)(kinds > 1 ? kinds : 0);   // mixed: how many kinds
 		c->state = (short)ab_card_state(figs[g], melee[g], moving[g], shoot[g], dig[g]);
 		for (int k = 0; k < 9; k++) if (keys[g] >> k & 1) { c->key = (short)(k + 1); break; }
+		if (best == 7) for (int e = 0, top = 0; e < 4; e++) if (eng[g][e] > top) { top = eng[g][e]; c->engine = (short)(7 + e); }
 	}
 	return n;
 }
@@ -17486,6 +17495,7 @@ static void ab_card_name(const ab_card *c, char *out, size_t n)
 		snprintf(out, n, "%s + %s", kAbShort[c->kind], kAbShort[c->kind2]);
 		for (char *p = strchr(out, '+') + 2; *p; p++) *p = (char)tolower((unsigned char)*p);
 	}
+	else if (c->kind == 7 && ab_engine_known(c->engine)) snprintf(out, n, "%s", kAbEngine[c->engine - 7]);
 	else snprintf(out, n, "%s", kAbKind[c->kind]);
 }
 static void ab_draw_card(const ab_cv *cv, const ab_card *c, const RECT *r, DWORD now)
@@ -17495,7 +17505,7 @@ static void ab_draw_card(const ab_cv *cv, const ab_card *c, const RECT *r, DWORD
 	if (ab_flashing(c, now)) ab_fill(cv, x0, y0, x1, y1, 0xd02818, 170 * (int)(AB_FLASH_MS - (now - c->flash)) / AB_FLASH_MS);
 	ab_frame_box(cv, x0, y0, x1, y1, c->sel ? 2 : 1, c->sel ? 0xf0c850 : 0x6a5a40);
 	ab_fill(cv, x0 + 4, y0 + 4, x0 + 26, y0 + 18, ab_kind_rgb(c->kind), 256);
-	ab_text(cv, x0 + 4, y0 + 4, x0 + 26, y0 + 18, kAbBadge[c->kind], 0xffffff, 10, TRUE, DT_CENTER);
+	ab_text(cv, x0 + 4, y0 + 4, x0 + 26, y0 + 18, c->kind == 7 && ab_engine_known(c->engine) ? kAbEngBadge[c->engine - 7] : kAbBadge[c->kind], 0xffffff, 10, TRUE, DT_CENTER);
 	char name[40];
 	ab_card_name(c, name, sizeof name);
 	ab_text(cv, x0 + 30, y0 + 3, x1 - 3, y0 + 19, name, 0xf0e0c0, 11, FALSE, DT_LEFT);
@@ -17510,7 +17520,8 @@ static void ab_draw_card(const ab_cv *cv, const ab_card *c, const RECT *r, DWORD
 	}
 	ab_text(cv, x0 + 16, y0 + 21, kx - 2, y0 + 35, kAbState[c->state], sc, 10, FALSE, DT_LEFT);
 	char men[32], pct[8];
-	if (c->kind == 7) snprintf(men, sizeof men, "%d engine%s", c->men, c->men == 1 ? "" : "s");
+	if (c->kind == 7 && !c->mixed && ab_engine_known(c->engine)) snprintf(men, sizeof men, "%d %s", c->men, kAbEngOne[c->engine - 7][c->men != 1]);
+	else if (c->kind == 7) snprintf(men, sizeof men, "%d engine%s", c->men, c->men == 1 ? "" : "s");
 	else snprintf(men, sizeof men, "%d men", c->men);
 	int fr = c->full > 0 ? c->men * 100 / c->full : 100;
 	snprintf(pct, sizeof pct, "%d%%", fr);
