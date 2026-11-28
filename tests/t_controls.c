@@ -58,7 +58,7 @@ static void t_bc_end(void)
 	gp_order = (void *)0x00479e90; gp_select = (void *)0x00478987; gp_sound = (void *)0x00499cb1; gp_recall = NULL;
 	o_select = NULL; o_bc_box = NULL; o_click_order = o_right_click = NULL; o_bc_draw = NULL; o_bc_bar = NULL;
 	g_remote = FALSE; g_remoteMods = 0;
-	g_bcArmed = g_bcArmClick = FALSE; g_bcArmUsedT = 0;
+	g_bcArmed = g_bcDrag = FALSE;
 }
 
 TEST(controls_classic_is_the_default_and_modern_waits_for_the_next_battle)
@@ -402,34 +402,65 @@ TEST(controls_modern_letters_send_the_new_orders)   // S stop, H hold, F hold fi
 	t_bc_end();
 }
 
-TEST(controls_modern_attack_move_waits_for_the_click_and_it_never_deselects)   // the game calls click-order every frame
+// One frame of the game's battle screen (lords2_00420000.c, state ')'): click-order, and the right click only when
+// click-order returned 0. Called every frame, with or without a click.
+static int __cdecl t_bc_zero(void) { return 0; }
+static void t_bc_frame(BOOL leftUp, BOOL rightUp)
+{
+	*(BYTE *)0x004e65d8 = (BYTE)leftUp; *(BYTE *)0x004e6900 = (BYTE)rightUp; *(BYTE *)0x004eafb4 = 0;
+	if (!h_click_order()) h_right_click();
+	*(BYTE *)0x004e65d8 = *(BYTE *)0x004e6900 = 0;
+}
+TEST(controls_modern_attack_move_waits_for_its_click_and_right_clicks_still_work)
 {
 	order_t keepOrder = o_order;
 	BOOL keepOn = g_ordOn;
 	t_bc_battle(TRUE);
 	t_bc_army();
 	o_order = t_order_stub; g_ordOn = TRUE; ord_reset();
+	o_click_order = o_right_click = t_bc_zero;    // (the game's, without a click of theirs)
 	GRP_S(5, 0x1e) = 11; GRP_S(5, 0x20) = 10;
 	*(int *)0x0057a0cc = 0; *(int *)0x00553c6c = 0;
 	BYTE g5[0x51] = { 0 }; g5[5] = 1;
 	bc_apply(g5, TRUE);
-	*(int *)0x005651d0 = 1; *(BYTE *)0x004e65d8 = 1; *(int *)0x00553078 = 3;
-	bc_press(FALSE);
+	*(int *)0x005651d0 = 1; *(int *)0x00553078 = 3; *(int *)0x005533b8 = 0;
+	BC_CELL_X = 60; BC_CELL_Y = 20;
+	bc_press(TRUE);                               // a right press whose let-go never came: its drag start is left
+	CHECK(g_bcDrag);
+	BC_CELL_X = 30; BC_CELL_Y = 20;
 	CHECK(bc_char('a'));
-	BC_CELL_X = 30; BC_CELL_Y = 20; *(int *)0x005533b8 = 0;
-	*(BYTE *)0x004e65d8 = 0; o_click_order = t_bc_int; t_calls = 0;
-	CHECK_EQ(h_click_order(), 7);                 // a frame without a click: the game's, no attack-move yet
+	for (int i = 0; i < 5; i++) t_bc_frame(FALSE, FALSE);   // frames without a click: no attack-move yet
 	CHECK(g_bcArmed); CHECK(!order_attacking(5, NULL, NULL));
-	*(BYTE *)0x004e65d8 = 1;                      // the button let go
-	CHECK_EQ(h_click_order(), 1);                 // the click: the attack-move
-	CHECK(order_attacking(5, NULL, NULL));
+	bc_press(FALSE);
+	t_bc_frame(TRUE, FALSE);                      // the click let go: to the clicked cell, not a line from the old one
+	int ax = 0, ay = 0;
+	CHECK(order_attacking(5, &ax, &ay));
+	CHECK_EQ(ax, 30); CHECK_EQ(ay, 20);
+	CHECK(!g_bcArmed); CHECK(!g_bcDrag); CHECK(t_bc_sel(1));
+	for (int i = 0; i < 5; i++) t_bc_frame(FALSE, FALSE);
+	CHECK(t_bc_sel(1));                           // the selection stays
+	g_remoteMods = RMOD_SHIFT; g_remote = TRUE;   // Shift + a right click straight after it: the waypoint
+	BC_CELL_X = 40; BC_CELL_Y = 25;
+	bc_press(TRUE);
+	t_bc_frame(FALSE, TRUE);
+	CHECK_EQ(order_queued(5, NULL, NULL), 1);
+	g_remoteMods = 0; g_remote = FALSE;
+	t_bc_orders = 0;                              // and a plain one: a move
+	bc_press(TRUE);
+	t_bc_frame(FALSE, TRUE);
+	CHECK_EQ(t_bc_orders, 1);
+	bc_apply(g5, TRUE);
+	*(int *)0x00553078 = 3;
+	CHECK(bc_char('a'));                          // the box's way (a click on a man): the same
+	g_bcDrag = TRUE; g_bcDragX = 60; g_bcDragY = 20;
+	BC_CELL_X = 30; BC_CELL_Y = 20;
+	h_bc_box(BC_SIDE, 1, 0, 0, 100, 100, 116, 116);
+	CHECK(order_attacking(5, &ax, &ay));
+	CHECK_EQ(ax, 30); CHECK_EQ(ay, 20);
 	CHECK(t_bc_sel(1));
-	g_bcArmUsedT -= 2000;                         // its release, 2 s on: still not a deselect
-	CHECK_EQ(h_click_order(), 1);
-	h_bc_box(BC_SIDE, 1, 0, 0, 100, 100, 116, 116);   // nor a box
-	CHECK(t_bc_sel(1));
-	bc_press(FALSE);                              // the next left click on the ground deselects
-	CHECK_EQ(h_click_order(), 1);
+	*(int *)0x00553078 = 3;
+	bc_press(FALSE);                              // the next left click on the ground deselects, however soon
+	t_bc_frame(TRUE, FALSE);
 	for (int i = 1; i <= 5; i++) CHECK(!t_bc_sel(i));
 	ord_reset();
 	o_order = keepOrder; g_ordOn = keepOn;
