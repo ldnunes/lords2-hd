@@ -91,6 +91,7 @@ static void t_reset(void)
 #include "t_hooks.c"
 #include "t_astar.c"
 #include "t_groupspeed.c"
+#include "t_controls.c"
 
 __declspec(dllexport) int run_tests(const char *filter, void *gameLo, void *gameHi)
 {
