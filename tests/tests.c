@@ -84,6 +84,7 @@ static void t_reset(void)
 #include "t_chokequeue.c"
 #include "t_mopup.c"
 #include "t_ai.c"
+#include "t_orders.c"
 #include "t_campaign.c"
 #include "t_settings.c"
 #include "t_input.c"
