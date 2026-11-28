@@ -208,3 +208,24 @@ TEST(choke_zones_round_gates_and_narrow_ground)
 	CHECK(g_jChoke[40 * 80 + 63]);
 	CHECK(!g_jChoke[60 * 80 + 10]);             // open ground
 }
+
+TEST(queue_held_again_at_once_keeps_its_standing_picture)
+{
+	g_fixGroupMove = FALSE;
+	t_unit(1, 1, 20, 20, 2); t_unit(2, 1, 21, 20, 2); FIG(2)[0x31] = ST_MARCH;
+	t_q_route(1, 21, 20, 22, 20);
+	g_btick = 1000; g_jPosT[2] = 1000;
+	t_q_held(1);
+	FIG(1)[0x10] = 31; FIG(1)[0x0d] = 3;        // its standing picture
+	t_unit_at(2, 22, 21);
+	CHECK_EQ(t_q_step(1), ST_MARCH);            // let go: the cell is free...
+	t_unit(3, 1, 21, 20, 2); FIG(3)[0x31] = ST_MARCH;   // ...but another friend walks in after it
+	g_btick++;
+	FIG(1)[0x10] = 30; FIG(1)[0x0d] = 2;        // the walk handler has drawn it walking
+	FIG_CUR = 1;
+	h_mover(0);
+	CHECK_EQ(FIG(1)[0x31], ST_WAIT);
+	CHECK_EQ(FIG(1)[0x10], 31);                 // standing again, as it was
+	CHECK_EQ(FIG(1)[0x0d], 3);
+	CHECK_EQ(g_bqRehold, 1);
+}
