@@ -11233,6 +11233,7 @@ typedef void (__cdecl *chase_t)(void);
 static chase_t o_chase;
 
 static void chase_progress(int me);
+static void chase_route_failed(int me);
 static BOOL engage_chase(int me);
 static BOOL g_fixEngage, g_chaseHookFailed;
 
@@ -11255,6 +11256,7 @@ static void __cdecl h_chase(void)
 		}
 	}
 	o_chase();
+	if (fix_on(g_fixMopUp) && me > 0 && me < 0x51) chase_route_failed(me);
 	if (!hadRoute) jam_check(me);   // a route it was just given
 }
 
@@ -11285,6 +11287,7 @@ static short g_prevX[81], g_prevY[81];
 static int g_bswaps, g_bsearch, g_bsearchFail, g_bdrops, g_btwitch, g_bstate1, g_bheld, g_bswapsBlocked, g_bresync;
 static int g_bretarget, g_bwake, g_bdropTarget, g_bengage, g_bdisengage, g_bshots, g_bstepback, g_bplanned;
 static int g_bsupport;   // archers' shots turned to back up a fight (h_pick)
+static int g_bshortWait; // hunters' route-failure waits cut short (chase_route_failed)
 static int g_bfire;      // computer units sent out of burning oil (fire_step)
 // A battle side is the army's lord number (a byte): you are 1, the computer lords 2-5 in a campaign, and a
 // custom battle uses 1 and 2. Everything kept per side is sized for any byte, so no side is ever left out:
@@ -11554,10 +11557,10 @@ static void battle_second(const fig_snap *n)
 	blog("hash %08x", h);
 	char tw[300] = "", *q = tw;
 	for (int i = 1; i < 0x51 && q < tw + sizeof tw - 12; i++) if (g_twitchSec[i]) q += sprintf(q, " %d:%u", i, g_twitchSec[i]);
-	blog("sec side%d %d side%d %d | moving %d waiting %d idle %d chasing %d melee %d | swaps %d edge-walks %d not-found %d dropped %d waits %d twitches %d held %d swaps-blocked %d targets %d woken %d gave-up %d engaged %d let-go %d resyncs %d support %d fire %d [%s] | groups%s",
+	blog("sec side%d %d side%d %d | moving %d waiting %d idle %d chasing %d melee %d | swaps %d edge-walks %d not-found %d dropped %d waits %d twitches %d held %d swaps-blocked %d targets %d woken %d gave-up %d engaged %d let-go %d resyncs %d support %d fire %d short-waits %d [%s] | groups%s",
 		s1, alive[s1], s2, alive[s2], moving, waiting, idle, chasing, melee, g_bswaps, g_bsearch, g_bsearchFail, g_bdrops, g_bstate1,
-		g_btwitch, g_bheld, g_bswapsBlocked, g_bretarget, g_bwake, g_bdropTarget, g_bengage, g_bdisengage, g_bresync, g_bsupport, g_bfire, tw, cols);
-	g_bretarget = g_bwake = g_bdropTarget = g_bengage = g_bdisengage = g_bresync = g_bsupport = g_bfire = 0;
+		g_btwitch, g_bheld, g_bswapsBlocked, g_bretarget, g_bwake, g_bdropTarget, g_bengage, g_bdisengage, g_bresync, g_bsupport, g_bfire, g_bshortWait, tw, cols);
+	g_bretarget = g_bwake = g_bdropTarget = g_bengage = g_bdisengage = g_bresync = g_bsupport = g_bfire = g_bshortWait = 0;
 	LARGE_INTEGER fq; QueryPerformanceFrequency(&fq);
 	blog("cpu units %.1f ms, searches %.1f ms (in the last second); selected group %d", g_bcpuLoop * 1000.0 / fq.QuadPart,
 		g_bcpuBfs * 1000.0 / fq.QuadPart, *(int *)0x0053e984);
@@ -12774,10 +12777,32 @@ static int __cdecl h_mover(int p1)
 // - An idle melee unit in a Mop-Up group goes back to chasing (state 5 never woke it).
 // - Selecting units after Mop-Up keeps their Mop-Up; your move or attack order cancels it for that group
 //   (a group on Mop-Up used to ignore every order for the rest of the battle).
+// - An enemy with no free cell beside it (friends or walls on all eight) is skipped: the game's route to it
+//   fails and it made the unit wait 100 (~4.9 s), then pick the next surrounded one and wait again.
+// - A hunting unit whose route fails waits ~16 steps instead, then picks again (h_chase).
+// - A unit remembers the last CHASE_AVOID enemies it gave up on; an idle hunter that finds nothing else
+//   takes one of them again at its next 16-step check instead of standing for the whole 4 s.
 #define DM_FAR 0xFFFF
+#define CHASE_AVOID 3
 static BOOL g_dmapOn;   // the phase-4 hooks are in
-static unsigned g_cSince[81], g_cAvoidUntil[81];
-static int g_cBest[81], g_cTarget[81], g_cAvoid[81];
+static unsigned g_cSince[81], g_cAvoidUntil[81][CHASE_AVOID];
+static int g_cBest[81], g_cTarget[81], g_cAvoid[81][CHASE_AVOID];
+static int g_cFailT[81], g_cFails[81];   // the target whose route last failed, and how often in a row
+// e is among the enemies me gave up on lately
+static BOOL chase_avoids(int me, int e)
+{
+	for (int k = 0; k < CHASE_AVOID; k++) if (g_cAvoid[me][k] == e && g_btick < g_cAvoidUntil[me][k]) return TRUE;
+	return FALSE;
+}
+// remembers e until `until`: its own slot again, else a free (run out) one, else the one that runs out first
+static void chase_avoid_add(int me, int e, unsigned until)
+{
+	int k = 0, pick = -1;
+	for (k = 0; k < CHASE_AVOID; k++) if (g_cAvoid[me][k] == e) { pick = k; break; }
+	if (pick < 0) for (k = 0; k < CHASE_AVOID; k++) if (g_btick >= g_cAvoidUntil[me][k]) { pick = k; break; }
+	if (pick < 0) { pick = 0; for (k = 1; k < CHASE_AVOID; k++) if (g_cAvoidUntil[me][k] < g_cAvoidUntil[me][pick]) pick = k; }
+	g_cAvoid[me][pick] = e; g_cAvoidUntil[me][pick] = until;
+}
 typedef int (__cdecl *target_t)(void);
 static target_t o_target;
 typedef void (__cdecl *idle_t)(void);
@@ -12873,36 +12898,55 @@ static int chase_limit(int me, int straight)
 	return FIG(me)[0x189] <= 1 && lim < CHASE_FAR_FAST ? CHASE_FAR_FAST : lim;
 }
 
-// The nearest enemy by walking within the unit's limit (chase_limit); when none is, the nearest at all.
-static int dm_pick_ex(int me, BOOL *within)
+// Cell n beside an enemy on cell ec, for unit me: one it could attack from. Within a level of the enemy,
+// and not taken by one of me's own side: the game's route counts its standing friends as walls (FUN_00471f45),
+// so with all eight taken the route fails (the enemy's own men don't block a route: they are fought).
+// me's own cell counts as free. (Open ground is the walking-distance map's part: g_dscratch.)
+static BOOL g_dmAnySide;   // dm_pick_ex: a surrounded enemy counts too (for a chaser that isn't hunting)
+static BOOL dm_free_beside(int me, int n, int ec)
 {
-	int best = 0, bestCost = 0x7fffffff, longest = 0, longCost = 0x7fffffff;
+	if (!dm_height_ok(n, ec)) return FALSE;
+	if (g_dmAnySide) return TRUE;
+	int occ = ((BYTE *)0x005440e5)[n * 8];
+	return occ == me || !(occ > 0 && occ < 0x51 && FIG(occ)[0x2c] && FIG(occ)[0x2c] == FIG(me)[0x2c]);
+}
+
+// The nearest enemy by walking within the unit's limit (chase_limit); when none is, the nearest at all.
+// Enemies with no free cell beside them are left out, and so are those it gave up on lately; when nothing
+// else is left, *again (if given) gets the one of those it gave up on that the same rules would pick.
+static int dm_pick_ex(int me, BOOL *within, int *again)
+{
+	int best = 0, bestCost = 0x7fffffff, longest = 0, longCost = 0x7fffffff, av = 0, avCost = 0x7fffffff;
 	dm_from(me, -1);
 	for (int e = 1; e < 0x51; e++) {
 		BYTE *f = FIG(e);
 		if (!f[0x2c] || f[0x2c] == FIG(me)[0x2c] || f[0x31] == 2 || f[0x12] >= 7) continue;
-		if (g_cAvoid[me] == e && g_btick < g_cAvoidUntil[me]) continue;
+		BOOL avoided = chase_avoids(me, e);
+		if (avoided && !again) continue;
 		int ex = FIG_S(e, 0x20), ey = FIG_S(e, 0x22);
 		if (ex < 0 || ex > 79 || ey < 0 || ey > 79) continue;
-		// reached from a neighbouring cell it could attack from (its own cell may carry blocking flags)
-		int ec = ey * 80 + ex, d = g_dscratch[ec];
+		// reached from a free neighbouring cell it could attack from (its own cell may carry blocking flags);
+		// none: surrounded, skipped
+		int ec = ey * 80 + ex, d = DM_FAR;
 		for (int dy = -1; dy <= 1; dy++) for (int dx = -1; dx <= 1; dx++) {
 			int nx = ex + dx, ny = ey + dy;
 			if ((!dx && !dy) || nx < 0 || nx > 79 || ny < 0 || ny > 79) continue;
 			int n = ny * 80 + nx, v = g_dscratch[n];
-			if (v != DM_FAR && v + 1 < d && dm_height_ok(n, ec)) d = v + 1;
+			if (v != DM_FAR && v + 1 < d && dm_free_beside(me, n, ec)) d = v + 1;
 		}
 		if (d == DM_FAR) continue;
 		BOOL ok = d <= chase_limit(me, cheb(FIG_S(me, 0x20), FIG_S(me, 0x22), ex, ey));
 		if (f[0x16a]) d /= 2;   // as the game: archers count at half distance
 		int cost = d + (signed char)f[0x175];
+		if (avoided) { if (cost + (ok ? 0 : 0x10000) < avCost) { avCost = cost + (ok ? 0 : 0x10000); av = e; } continue; }
 		if (ok && cost < bestCost) { bestCost = cost; best = e; }
 		if (!ok && cost < longCost) { longCost = cost; longest = e; }
 	}
 	if (within) *within = best != 0;
+	if (again) *again = best || longest ? 0 : av;
 	return best ? best : longest;
 }
-static int dm_pick(int me) { return dm_pick_ex(me, NULL); }
+static int dm_pick(int me) { return dm_pick_ex(me, NULL, NULL); }
 
 static int __cdecl h_target(void)
 {
@@ -12910,7 +12954,11 @@ static int __cdecl h_target(void)
 	if (!fix_on(g_fixMopUp) || me < 1 || me > 0x50 || FIG(me)[0x16a] || FIG(me)[0x12] >= 7 ||
 		g_dmFullThisStep >= DM_FULL_PER_STEP) return o_target();   // over the cap: the game's own quick pick
 	g_dmFullThisStep++;
+	// a chaser that isn't hunting (an attack order, a unit engaging) would stand for good with no target, as
+	// nothing wakes it: it may still take a surrounded one
+	g_dmAnySide = !group_hunting(FIG_S(me, 0x178));
 	int best = dm_pick(me);
+	g_dmAnySide = FALSE;
 	if (best) {
 		*(int *)0x0056d5d0 = best;
 		FIG(best)[0x175] += 2;
@@ -12935,7 +12983,7 @@ static void chase_progress(int me)
 		g_dmFullThisStep < DM_FULL_PER_STEP) {
 		BOOL within;
 		g_dmFullThisStep++;
-		int b = dm_pick_ex(me, &within);
+		int b = dm_pick_ex(me, &within, NULL);
 		if (b && b != t && within) {
 			if (g_blog && g_battleLog >= 1) blog("far fig %d: target %d is %d steps round, takes %d instead", me, t, d, b);
 			f[0x174] = (BYTE)b; f[0x164] = 0;
@@ -12950,11 +12998,53 @@ static void chase_progress(int me)
 	// keeps its distance is still worth chasing)
 	unsigned waited = g_btick - g_cSince[me];
 	if ((waited >= 164 && (d == DM_FAR || d <= 6)) || (waited >= 82 && d <= 2)) {
-		g_cAvoid[me] = t; g_cAvoidUntil[me] = g_btick + 328;
+		chase_avoid_add(me, t, g_btick + 328);
 		f[0x174] = 0; g_cTarget[me] = 0;
 		g_bdropTarget++;
 		if (g_blog && g_battleLog >= 1) blog("give up fig %d on target %d (no closer than %d steps for 2 s)", me, t, d == DM_FAR ? -1 : d);
 	}
+}
+
+// Called from h_chase after the game's chase step. When the route to its target fails, the mover
+// FUN_0048f1dd puts a unit in state 1 with wait 100 (counted down one step in four: ~400 steps, 4.9 s).
+// A hunting melee unit (Mop-Up or the computer's charge: the group's hunting flag) waits ~16 steps
+// instead and then picks a target again; the same target failing 3 times in a row is given up on.
+// Every other unit's wait is left as the game has it.
+#define CHASE_SHORT_WAIT 4   // ~16 steps
+static void chase_route_failed(int me)
+{
+	BYTE *f = FIG(me);
+	if (!f[0x2c] || f[0x31] != 1 || f[0x30] != 100 || f[0x2f] != 8 || f[0x16a] || f[0x12] >= 7 ||
+		!group_hunting(FIG_S(me, 0x178))) return;
+	int t = f[0x174];
+	f[0x30] = CHASE_SHORT_WAIT;
+	// boxed in by its own side (no free cell round it: the middle of a packed army at Mop-Up): nothing wrong
+	// with the target, it tries the same one again once they have moved
+	int x = FIG_S(me, 0x20), y = FIG_S(me, 0x22);
+	BOOL boxed = x >= 0 && x < 80 && y >= 0 && y < 80;
+	for (int dy = -1; dy <= 1 && boxed; dy++) for (int dx = -1; dx <= 1; dx++) {
+		int nx = x + dx, ny = y + dy;
+		if ((!dx && !dy) || nx < 0 || nx > 79 || ny < 0 || ny > 79 || !dm_step_ok(y * 80 + x, ny * 80 + nx)) continue;
+		int occ = BCELL(nx, ny)[5];
+		if (!(occ > 0 && occ < 0x51 && FIG(occ)[0x2c] == f[0x2c])) { boxed = FALSE; break; }
+	}
+	if (boxed) {
+		g_bshortWait++;
+		if (g_blog && g_battleLog >= 1) blog("short wait fig %d at %d,%d: no route to target %d (boxed in)", me, x, y, t);
+		return;
+	}
+	if (t != g_cFailT[me]) g_cFailT[me] = t, g_cFails[me] = 0;
+	g_cFails[me]++;
+	f[0x174] = 0; f[0x164] = 0;   // picks again when the wait is over
+	g_cTarget[me] = 0;
+	if (t > 0 && t < 0x51 && g_cFails[me] >= 3) {
+		chase_avoid_add(me, t, g_btick + 328);
+		g_cFails[me] = 0;
+		g_bdropTarget++;
+	}
+	g_bshortWait++;
+	if (g_blog && g_battleLog >= 1) blog("short wait fig %d at %d,%d: no route to target %d (%d in a row)", me, FIG_S(me, 0x20), FIG_S(me, 0x22), t,
+		g_cFails[me] ? g_cFails[me] : 3);
 }
 
 // State 5 (idle): a melee unit in a Mop-Up group goes back to chasing.
@@ -12967,9 +13057,21 @@ static void __cdecl h_idle(void)
 	if (me < 1 || me > 0x50) return;
 	BYTE *f = FIG(me);
 	if (fix_on(g_fixMopUp) && f[0x2c] && f[0x31] == 5 && !f[0x16a] && f[0x12] < 7 && group_hunting(FIG_S(me, 0x178)) &&
-		(unsigned)(me + g_btick) % 16 == 0 && g_dmFullThisStep < DM_FULL_PER_STEP && (g_dmFullThisStep++, dm_pick(me))) {
-		f[0x31] = 8; f[0x174] = 0;
-		g_bwake++;
+		(unsigned)(me + g_btick) % 16 == 0 && g_dmFullThisStep < DM_FULL_PER_STEP) {
+		g_dmFullThisStep++;
+		int again = 0;
+		if (dm_pick_ex(me, NULL, &again)) {
+			f[0x31] = 8; f[0x174] = 0;
+			g_bwake++;
+		}
+		else if (again) {
+			// only an enemy it gave up on is left (with a free side): it goes for that one again now, instead
+			// of standing until the give-up runs out (~4 s)
+			f[0x31] = 8; f[0x174] = (BYTE)again; f[0x164] = 0;
+			FIG(again)[0x175] += 2;
+			g_bwake++;
+			if (g_blog && g_battleLog >= 1) blog("again fig %d: only target %d it gave up on is left, goes for it", me, again);
+		}
 	}
 	if (fix_on(g_fixEngage) && f[0x2c] && f[0x31] == 5) {
 		if (f[0x16a]) archer_idle(me);
@@ -13165,7 +13267,7 @@ static void engage_idle(int me)
 		int r = t[0x16a] ? max(range, ENG_RANGE_ARCHERS) : range;   // archers shooting at us: further
 		if (cheb(x, y, ex, ey) > r || cheb(g_eAnchorX[me], g_eAnchorY[me], ex, ey) > ENG_LEASH + 1) continue;
 		if (g_eIgnore[me] == e && g_btick < g_eIgnoreUntil[me]) continue;
-		if (g_cAvoid[me] == e && g_btick < g_cAvoidUntil[me]) continue;   // just gave up on it (a crowd round it)
+		if (chase_avoids(me, e)) continue;   // just gave up on it (a crowd round it)
 		int n = 0;   // our units already on it (an enemy right beside it, or one locked in a fight, is fought
 		             // anyway: no bait in that)
 		for (int k = 1; k < 0x51; k++) if (k != me && g_eTarget[k] == e && FIG(k)[0x2c] == f[0x2c]) n++;
@@ -14541,6 +14643,7 @@ static void battle_reset(void)
 	memset(g_jStillSince, 0, sizeof g_jStillSince); memset(g_jGaveWay, 0, sizeof g_jGaveWay);
 	memset(g_cSince, 0, sizeof g_cSince); memset(g_cAvoidUntil, 0, sizeof g_cAvoidUntil);
 	memset(g_cBest, 0, sizeof g_cBest); memset(g_cTarget, 0, sizeof g_cTarget); memset(g_cAvoid, 0, sizeof g_cAvoid);
+	memset(g_cFailT, 0, sizeof g_cFailT); memset(g_cFails, 0, sizeof g_cFails);
 }
 
 static void __cdecl h_fig_loop(void)

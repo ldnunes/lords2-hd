@@ -94,7 +94,7 @@ TEST(target_pick_rules)
 	CHECK_EQ(dm_pick(1), 2);
 	FIG(3)[0x12] = 1; FIG(3)[0x2c] = 1;         // and friends
 	CHECK_EQ(dm_pick(1), 2);
-	g_cAvoid[1] = 2; g_cAvoidUntil[1] = 100; g_btick = 50;   // just given up on: ignored for a while
+	g_cAvoid[1][0] = 2; g_cAvoidUntil[1][0] = 100; g_btick = 50;   // just given up on: ignored for a while
 	CHECK_EQ(dm_pick(1), 0);
 	g_btick = 100;
 	CHECK_EQ(dm_pick(1), 2);
@@ -161,8 +161,8 @@ TEST(mopup_gives_up_on_an_unreachable_target)
 	CHECK_EQ(FIG(16)[0x174], 2);                // not yet two seconds
 	g_btick = 176; chase_progress(16);
 	CHECK_EQ(FIG(16)[0x174], 0);
-	CHECK_EQ(g_cAvoid[16], 2);
-	CHECK_EQ(g_cAvoidUntil[16], 176 + 328);
+	CHECK_EQ(g_cAvoid[16][0], 2);
+	CHECK_EQ(g_cAvoidUntil[16][0], 176 + 328);
 }
 
 TEST(mopup_keeps_chasing_a_far_target)
