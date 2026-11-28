@@ -14,6 +14,9 @@
 # your 706 peasants attack the Bishop's 103 pikemen in Limerick; you attack, the computer defends). The save is
 # loaded from the main menu, the army is clicked onto the enemy and the battle taken; -Odds and -Roles don't apply
 # (the line shows the save's role and "save"). The copy's own *.sav files and lords2.inf are put aside for the run.
+# camp2 (camp2.sav, England autumn 1268, Lancashire): your Dragons (1 peasant, 26 swordsmen, 26 pikemen, 25 archers)
+# attack the Countess's 20 swordsmen, 20 pikemen and 20 archers at her farm in Caernarvon; you attack, it defends.
+# In both, the computer defender waits where it stands: use -Players charge for a fight.
 # Per battle:
 #   flips     how often the computer switched between its attack and defence rules
 #   charges   group thinks that started a charge, and that ended one
@@ -72,6 +75,10 @@ $mapDefs = @{
     camp     = @{ save = 'aibattle.sav'; role = 'cpudef'; paused = @()
                   pre = @('click:320,139', 'wait:4', 'click:158,124', 'wait:1', 'click:415,90', 'wait:12',
                           'click:238,275', 'wait:2', 'click:268,195', 'wait:4', 'click:347,130') }
+    # camp2: select your Dragons (map object 20) on the border, click the Countess's army at her farm, take the field
+    camp2    = @{ save = 'camp2.sav'; role = 'cpudef'; paused = @()
+                  pre = @('click:320,139', 'wait:4', 'click:158,124', 'wait:1', 'click:415,90', 'wait:14',
+                          'select:20', 'wait:2', 'click:-123,345', 'wait:10', 'click:347,130') }
 }
 $oddDefs = @{
     strong = @('click:291,414', 'wait:1', 'click:291,414', 'wait:1', 'click:291,414', 'wait:1', 'click:291,414', 'wait:1')
@@ -165,7 +172,9 @@ try {
         if ($d.save) {   # campaign: main menu, load, the attack; the battle opens paused
             $steps = $boot + @('wait:3') + $d.pre + @('wait:8') + $orders + @('wait:1', 'click:496,460') + $after + @("wait:$Secs")
         } else {
-            $steps = $boot + @('wait:4', 'click:320,174', 'wait:6', 'click:431,226', 'wait:10') + $d.pre + @('wait:2') + $roleDefs[$r] + $oddDefs[$o] +
+            # the role first, then the map: a cpudef siege run once played Three Bridges instead; the summary line
+            # then says NOT A SIEGE (no siege groups in its log)
+            $steps = $boot + @('wait:4', 'click:320,174', 'wait:6', 'click:431,226', 'wait:10') + $roleDefs[$r] + $d.pre + @('wait:2') + $oddDefs[$o] +
                 @('wait:2', 'click:605,446', 'wait:8') + $orders + @('wait:1', 'click:496,460') + $after + @("wait:$Secs")
         }
         & "$PSScriptRoot\..\hd\bgdrive.ps1" -Game $Game -Start -Stop @steps | Out-Null
@@ -176,7 +185,9 @@ try {
         if (-not (Test-Path $file)) { "{0,-8} {1,-6} {2,-7} {3,-6} no battle log (did the battle start?)" -f $m, $r, $p, $o; continue }
         $crash = Select-String -Path "$out\$name.log" -Pattern 'exception|crash' -Quiet
         $s = Get-AiSummary $file
-        Format-AiLine ("{0,-8} {1,-6} {2,-7} {3,-6}" -f $m, $r, $p, $o) $s $crash
+        $line = Format-AiLine ("{0,-8} {1,-6} {2,-7} {3,-6}" -f $m, $r, $p, $o) $s $crash
+        if ($m -in 'palisade', 'acre', 'keep' -and -not (Select-String -Path $file -Pattern ' siege, \d+ units' -Quiet)) { $line += ' | NOT A SIEGE' }
+        $line
       } } }
     }
 }
