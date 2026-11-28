@@ -165,6 +165,21 @@ TEST(mp_orders_one_group_a_frame)
 	t_pacer_reset();
 }
 
+TEST(mp_orders_given_while_the_battle_waits_at_its_start_survive_its_first_step)
+{
+	t_pacer_reset();
+	*(int *)0x0057c8fc = 0; bc_sync();                   // the map
+	for (int g = 1; g <= 3; g++) { mp_order o = t_order(g, g, g); CHECK(mp_order_enqueue(&o)); }
+	*(int *)0x0057c8fc = 2; bc_sync();                   // a new battle opens: the last battle's orders go
+	CHECK_EQ(mp_order_pending(), 0);
+	for (int g = 1; g <= 6; g++) { mp_order o = t_order(g, g, g); CHECK(mp_order_enqueue(&o)); }   // F2 + right click, paused
+	battle_reset();                                      // its first step
+	CHECK_EQ(mp_order_pending(), 6);                     // still all six
+	*(int *)0x0057c8fc = 0; bc_sync();
+	g_bcInBattle = FALSE;
+	t_pacer_reset();
+}
+
 TEST(mp_orders_a_new_order_replaces_the_groups_waiting_one)
 {
 	t_pacer_reset();
@@ -248,8 +263,10 @@ TEST(mp_orders_go_with_the_battle)
 	*(int *)0x0057c8fc = 0;                              // the battle is over: the rest go unsent
 	mp_order_frame();
 	CHECK_EQ(t_nsent, 1); CHECK_EQ(mp_order_pending(), 0);
+	bc_sync();                                           // (on the map)
 	mp_order_enqueue(&a);
-	battle_reset();                                      // a new battle starts empty too
+	*(int *)0x0057c8fc = 2; bc_sync();                   // a new battle opens empty too
 	CHECK_EQ(mp_order_pending(), 0);
+	*(int *)0x0057c8fc = 0; bc_sync();
 	t_pacer_reset();
 }

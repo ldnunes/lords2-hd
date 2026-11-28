@@ -14132,6 +14132,8 @@ static void bc_sync(void)
 		g_bcModern = bc_scheme();
 		g_bcLastKey = 0;
 		g_bcArmed = FALSE;
+		mp_order_clear();   // no order of the last battle goes out in this one (here, not at the first step: orders
+		                    // given while the new battle is still paused at its start wait for it)
 		if (g_bcSet || g_bcModern) logf_("battle controls this battle: %s%s", g_bcModern ? "Modern" : !g_bcOk ? "Classic (Modern's hooks failed)" : "Classic",
 			BC_MP ? " (multiplayer: the host's rules)" : "");
 	}
@@ -16943,7 +16945,8 @@ static void battle_reset(void)
 	memset(g_cwPX, 0xff, sizeof g_cwPX); memset(g_cwPY, 0xff, sizeof g_cwPY);
 	g_gsSlowed = g_gsHalf = g_gsHurried = 0; g_cwExits = g_cwWaits = g_cwReleases = g_cwTimeouts = 0;
 	ord_reset();
-	mp_order_clear();   // no order of the last battle goes out in this one
+	// (the multiplayer order queue is emptied as the battle opens, bc_sync: orders given while it is still paused
+	// at its start must survive its first step)
 }
 
 // ---------------------------------------------------------------------------------------------
