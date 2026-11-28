@@ -14695,7 +14695,7 @@ typedef int (__cdecl *bc_int_t)(void);
 static bc_int_t o_click_order, o_right_click;
 static int __cdecl h_click_order(void)
 {
-	if (bc_modern() && g_bcArmed && BC_ON_FIELD) { bc_command(); g_bcArmUsedT = GetTickCount(); g_bcArmClick = TRUE; return 1; }   // A, then a left click
+	if (bc_modern() && g_bcArmed && BC_ON_FIELD && *(BYTE *)0x004e65d8) { bc_command(); g_bcArmUsedT = GetTickCount(); g_bcArmClick = TRUE; return 1; }   // A, then a left click (let go: the game calls this every frame)
 	if (bc_modern() && (g_bcArmClick || GetTickCount() - g_bcArmUsedT < 400)) return 1;   // (the same click: its box already took it)
 	if (bc_modern() && BC_ON_FIELD && !BC_HOVER_SEL && !BC_HOVER && *(BYTE *)0x004e65d8 && BC_SEL_N && !*(int *)0x00553c6c) {
 		bc_deselect();

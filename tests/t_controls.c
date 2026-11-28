@@ -402,7 +402,7 @@ TEST(controls_modern_letters_send_the_new_orders)   // S stop, H hold, F hold fi
 	t_bc_end();
 }
 
-TEST(controls_modern_attack_move_click_never_deselects)   // its release, even one seen late (in multiplayer at the carry-out)
+TEST(controls_modern_attack_move_waits_for_the_click_and_it_never_deselects)   // the game calls click-order every frame
 {
 	order_t keepOrder = o_order;
 	BOOL keepOn = g_ordOn;
@@ -417,6 +417,10 @@ TEST(controls_modern_attack_move_click_never_deselects)   // its release, even o
 	bc_press(FALSE);
 	CHECK(bc_char('a'));
 	BC_CELL_X = 30; BC_CELL_Y = 20; *(int *)0x005533b8 = 0;
+	*(BYTE *)0x004e65d8 = 0; o_click_order = t_bc_int; t_calls = 0;
+	CHECK_EQ(h_click_order(), 7);                 // a frame without a click: the game's, no attack-move yet
+	CHECK(g_bcArmed); CHECK(!order_attacking(5, NULL, NULL));
+	*(BYTE *)0x004e65d8 = 1;                      // the button let go
 	CHECK_EQ(h_click_order(), 1);                 // the click: the attack-move
 	CHECK(order_attacking(5, NULL, NULL));
 	CHECK(t_bc_sel(1));
