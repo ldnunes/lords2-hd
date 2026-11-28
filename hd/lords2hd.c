@@ -4021,7 +4021,7 @@ static BYTE g_shown8[MAX_W * GAME_H];
 // the conveniences the patch adds to the game. (F8 is the game's own: it goes back to the last turn.)
 static int g_menuSel, g_menuTab;
 static BOOL g_showScreens = TRUE, g_showTiles = TRUE; // the AI art shown (loaded only if on at start)
-#define MENU_TABS 13
+#define MENU_TABS 14
 static RECT g_menuRow[16], g_menuTabRect[MENU_TABS], g_menuBox, g_menuLink; // in game coordinates, as last drawn
 static int g_menuRows;
 static BOOL g_wantWideSet, g_battleZoomSet;
@@ -4682,29 +4682,30 @@ static int menu_unit_stat(int i) { return i <= M_JEN_STAT_LAST ? i - M_JEN_STAT 
 static BOOL menu_design(int i) { return i >= M_JEN_DESIGN && i <= M_JEN_DESIGN_LAST; }
 #define MENU_ROWS 8 // the most rows a tab has: the panel's height
 // Three panels share the tabs: F10's, the patch's own settings (tabs 0 to 2); F9's, the battle settings (TAB_BATTLES to
-// TAB_MOVEMENT; also the link on the HD panel and HD > Battles on the menu bar); and the Jen With a B's Mods panel (F11,
+// TAB_CONTROLS; also the link on the HD panel and HD > Battles on the menu bar); and the Jen With a B's Mods panel (F11,
 // Mods > Mod Menu on the menu bar, or the link on Quality of life while Jen With a B's Mods is on), with its mods in
 // the groups of Jen's Mod Menu - Game, Economy, Building and Unit Mods - and its fixes (MODS_TAB0 on).
 #define TAB_BATTLES 3
 #define TAB_BSCREEN 4
 #define TAB_MOVEMENT 5
-#define MODS_TAB0 6
-#define TAB_GAME 6
-#define TAB_ECONOMY 7
-#define TAB_BUILDINGS 8
-#define TAB_UNITS 9
-#define TAB_STATS 10
-#define TAB_COSTS 11
-#define TAB_FIXES 12
+#define TAB_CONTROLS 6   // Modern's controls, text only (no rows); shown while they are on (controls_tab_on)
+#define MODS_TAB0 7
+#define TAB_GAME 7
+#define TAB_ECONOMY 8
+#define TAB_BUILDINGS 9
+#define TAB_UNITS 10
+#define TAB_STATS 11
+#define TAB_COSTS 12
+#define TAB_FIXES 13
 static BOOL g_menuMods;   // the open panel is the Jen With a B's Mods one
-static BOOL g_menuBattle; // the open panel is the battle settings one (F9: tabs TAB_BATTLES to TAB_MOVEMENT)
+static BOOL g_menuBattle; // the open panel is the battle settings one (F9: tabs TAB_BATTLES to TAB_CONTROLS)
 #define PANEL_HD 0
 #define PANEL_MODS 1
 #define PANEL_BATTLE 2
 static int menu_panel(void) { return g_menuMods ? PANEL_MODS : g_menuBattle ? PANEL_BATTLE : PANEL_HD; }
 static const char *menu_title(void) { return g_menuMods ? "Jen With a B's Mods" : g_menuBattle ? "Battle  settings" : "Lords of the Realm II HD"; }
 static const char *const kMenuTab[MENU_TABS] = { "Display", "Performance", "Quality of life", "Battles", "Battle screen",
-	"Movement", "Game", "Economy", "Buildings", "Units", "Unit stats", "Unit costs", "Fixes" };
+	"Movement", "Controls", "Game", "Economy", "Buildings", "Units", "Unit stats", "Unit costs", "Fixes" };
 static const int kMenuTabItems[MENU_TABS][MENU_ROWS + 1] = { // -1 ends a tab
 	{ M_SCREENS, M_TILES, M_TEXT, M_WAVES, M_WIDE, M_COUNTY, M_SEASONS, -1 },
 	{ M_UPSCALE, M_RENDERER, M_LIMIT, M_FPS, -1 },
@@ -4712,6 +4713,7 @@ static const int kMenuTabItems[MENU_TABS][MENU_ROWS + 1] = { // -1 ends a tab
 	{ M_AI, M_BF_PATH, M_BF_GROUP, M_BF_ENGAGE, M_BF_MOPUP, M_ZOOM, M_WHEEL, M_MINIPOP, -1 },
 	{ M_BCTRL, M_ABAR, M_AGAUGE, M_AREPORT, M_BSKEYS, -1 },
 	{ M_ASTAR, M_GSPEED, M_CHOKE, M_CATSTOP, M_MUARCH, -1 },
+	{ -1 },   // (Controls: kModernHelp)
 	{ M_JEN_FIELDS, M_JEN_SPEED, M_JEN_PLAGUE, M_JEN_POP, -1 },
 	{ M_JEN_WORK, M_JEN_MEN, M_JEN_UNCAP, M_JEN_RESMUL, -1 },
 	{ M_JEN_GARRISON, M_JEN_DOOR_IN, M_JEN_DOOR_OUT, M_JEN_DESIGN, M_JEN_DESIGN + 1, M_JEN_DESIGN + 2, M_JEN_DESIGN + 3, M_JEN_DESIGN + 4, -1 },
@@ -4760,8 +4762,28 @@ static const char *menu_desc(int i, int line)
 	return i >= M_JEN_RATION && i < M_JEN_DESIGN ? kDesc[i - M_JEN_RATION][line != 0] : NULL;
 }
 static int menu_tab_count(int tab) { int n = 0; while (n < MENU_ROWS && kMenuTabItems[tab][n] >= 0) n++; return n; }
+// The Controls tab: Modern's mouse and keys (bc_command, bc_char, bc_key, h_bc_box), what to press and what it does.
+static const char kModernHead[] = "Left-click selects, right-click gives orders";
+static const char *const kModernHelp[][2] = {
+	{ "Click / double-click", "a group / all of its kind in view" },
+	{ "Drag / Shift+click", "select several / add or remove" },
+	{ "F2 / Esc (or ground)", "the whole army / deselect" },
+	{ "Right-click", "move, or attack an enemy" },
+	{ "Right-drag", "line the groups up along it" },
+	{ "Shift+right-click", "add a waypoint" },
+	{ "A, then left-click", "attack anything on the way" },
+	{ "S / H", "stop / hold (no chasing)" },
+	{ "F", "hold fire, on or off" },
+	{ "K", "skirmish (archers keep away)" },
+	{ "L / C (or V)", "form a line / a column" },
+	{ "Ctrl / Shift + 1-9", "store / add to a key's groups" },
+	{ "1-9 / twice", "select them / also go there" },
+};
+#define MODERN_HELP ((int)(sizeof kModernHelp / sizeof kModernHelp[0]))
+static BOOL controls_tab_on(void);   // (below, by the Modern controls)
 static BOOL menu_tab_shown(int tab) // the open panel's
 {
+	if (tab == TAB_CONTROLS && !controls_tab_on()) return FALSE;
 	return g_menuMods ? tab >= MODS_TAB0 : g_menuBattle ? tab >= TAB_BATTLES && tab < MODS_TAB0 : tab < TAB_BATTLES;
 }
 static int menu_tabs_shown(void) { int n = 0; for (int k = 0; k < MENU_TABS; k++) n += menu_tab_shown(k); return n; }
@@ -5052,9 +5074,10 @@ static BOOL menu_key(int vk)
 	switch (vk) {
 	case VK_ESCAPE: menu_toggle(); break;
 	case VK_TAB: menu_set_tab(g_menuTab + (mod_down(VK_SHIFT) ? -1 : 1)); break;
-	case VK_UP: g_menuSel = (g_menuSel + n - 1) % n; break;
-	case VK_DOWN: g_menuSel = (g_menuSel + 1) % n; break;
-	case VK_RETURN: case VK_SPACE: case VK_LEFT: case VK_RIGHT: menu_change(kMenuTabItems[g_menuTab][g_menuSel]); break;
+	// (the Controls tab has no rows)
+	case VK_UP: if (n) g_menuSel = (g_menuSel + n - 1) % n; break;
+	case VK_DOWN: if (n) g_menuSel = (g_menuSel + 1) % n; break;
+	case VK_RETURN: case VK_SPACE: case VK_LEFT: case VK_RIGHT: if (g_menuSel < n) menu_change(kMenuTabItems[g_menuTab][g_menuSel]); break;
 	}
 	menu_redraw();
 	return TRUE;
@@ -5179,6 +5202,25 @@ static void menu_draw(HDC dc, int vw, int vh, int ox, int oy)
 			DrawTextA(dc, "new", -1, &b, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
 		}
 	}
+	if (g_menuTab == TAB_CONTROLS) { // Modern's controls, between the tabs and the keys line
+		int top = ty + th + rowH / 4, lh = (by + bh - pad / 2 - rowH - top) / (MODERN_HELP + 1), kw = 0;
+		HFONT hf = CreateFontA(min(fh, lh), 0, 0, 0, FW_NORMAL, 0, 0, 0, ANSI_CHARSET, 0, 0, ANTIALIASED_QUALITY, 0, "Georgia");
+		SelectObject(dc, hf);
+		for (int i = 0; i < MODERN_HELP; i++) { SIZE sz; if (GetTextExtentPoint32A(dc, kModernHelp[i][0], lstrlenA(kModernHelp[i][0]), &sz)) kw = max(kw, sz.cx); }
+		RECT hr = { bx, top, bx + bw, top + lh };
+		SetTextColor(dc, RGB(120, 20, 10));
+		DrawTextA(dc, kModernHead, -1, &hr, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+		for (int i = 0; i < MODERN_HELP; i++) {
+			int y = top + (i + 1) * lh;
+			RECT a = { bx + pad, y, bx + pad + kw, y + lh }, b = { bx + pad + kw + fh, y, bx + bw - pad, y + lh };
+			SetTextColor(dc, RGB(120, 20, 10));
+			DrawTextA(dc, kModernHelp[i][0], -1, &a, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+			SetTextColor(dc, RGB(40, 24, 10));
+			DrawTextA(dc, kModernHelp[i][1], -1, &b, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+		}
+		SelectObject(dc, small);
+		DeleteObject(hf);
+	}
 	SelectObject(dc, small);
 	SetTextColor(dc, RGB(80, 56, 30));
 	SetRectEmpty(&g_menuLinkW);
@@ -5215,6 +5257,7 @@ static void menu_draw(HDC dc, int vw, int vh, int ox, int oy)
 	}
 	RECT f = { bx, by + bh - pad / 2 - rowH, bx + bw, by + bh - pad / 2 };
 	DrawTextA(dc, g_menuMods ? "Tab switches tabs  -  Click or Enter to change  -  F11 or Esc to close, F10 for the HD settings"
+		: g_menuTab == TAB_CONTROLS ? "The arrow keys scroll, not WASD  -  Tab switches tabs  -  F9 or Esc to close"
 		: g_menuBattle ? "Tab switches tabs  -  Click or Enter to change  -  F9 or Esc to close, F10 for the HD settings"
 		: "Tab switches tabs  -  Click or Enter to change  -  F10 or Esc to close", -1, &f, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
 	SelectObject(dc, old);
@@ -9852,6 +9895,15 @@ static void menu_scroll_draw(void)
 		if (menu_new(item)) text("new", x0 + MS_W - 48, y, small, red);
 		SetRect(&g_menuRow[i], x0 + 16, y - 2, x0 + MS_W - 16, y + 13);
 	}
+	if (g_menuTab == TAB_CONTROLS) { // Modern's controls: 13 lines under the heading, to the bottom roll (no keys line)
+		int kx = 0;
+		for (int i = 0; i < MODERN_HELP; i++) kx = max(kx, width(kModernHelp[i][0], small));
+		ctext(kModernHead, x0, y0 + 67, MS_W, small, red);
+		for (int i = 0; i < MODERN_HELP; i++) {
+			text(kModernHelp[i][0], x0 + 26, y0 + 81 + i * 14, small, red);
+			text(kModernHelp[i][1], x0 + 26 + kx + 12, y0 + 81 + i * 14, small, ink);
+		}
+	}
 	if (g_menuTab == 0) { // under its 7 rows (the last ends at y0 + 177)
 		ctext("Seasons show from the next Town Center visit", x0, y0 + 188, MS_W, small, ink);
 		ctext("* after a restart, everything else at once", x0, y0 + 202, MS_W, small, ink);
@@ -9889,7 +9941,7 @@ static void menu_scroll_draw(void)
 		SetRect(&g_menuBattleLink, x0 + (MS_W - w) / 2 - 8, y0 + 227, x0 + (MS_W + w) / 2 + 8, y0 + 243);
 	}
 	const char *keys = g_menuMods || g_menuBattle ? "Click to change; F10: the HD settings" : "Click to change, right-click to close";
-	ctext(keys, x0, y0 + MS_H - 38, MS_W, (void *)0x005cbfb0, ink); // the keys apart, in the game's fourth lettering (its battle numbers)
+	if (g_menuTab != TAB_CONTROLS) ctext(keys, x0, y0 + MS_H - 38, MS_W, (void *)0x005cbfb0, ink); // the keys apart, in the game's fourth lettering (its battle numbers)
 	SetRect(&g_menuBox, x0, y0, x0 + MS_W, y0 + MS_H);
 	*(BYTE *)0x004eac50 = savedScreen;
 	g_ownScroll = FALSE;
@@ -14139,6 +14191,14 @@ static void bc_sync(void)
 	g_bcInBattle = now;
 }
 static BOOL bc_modern(void) { bc_sync(); return g_bcModern && IN_BATTLE_NOW(); }
+// F9's Controls tab: outside battles while Modern is chosen; in one while it plays on Modern, or (single player) once
+// Modern is chosen for the next one. A multiplayer battle only by its own controls: the host may lock either.
+static BOOL controls_tab_on(void)
+{
+	if (!g_bcOk) return FALSE;
+	if (!IN_BATTLE_NOW()) return g_bcSet;
+	return (g_bcInBattle && g_bcModern) || (g_bcSet && !BC_MP);
+}
 static BOOL bc_input(void) { BYTE s = SCREEN_ID; return bc_modern() && !g_menuOpen && GAME_MODE == 3 && (s == 41 || s == 42); }
 static BOOL bc_shift(void) { return (g_remote && (g_remoteMods & RMOD_SHIFT)) || (GetKeyState(VK_SHIFT) & 0x8000); }
 static BOOL bc_own(int i) { BYTE *f = FIG(i); return f[0x2c] && f[0x2c] == (BYTE)BC_PLAYER; }

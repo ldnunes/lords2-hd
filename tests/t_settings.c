@@ -142,7 +142,7 @@ TEST(f10_every_item_on_one_tab_with_a_label)
 	int seen[M_COUNT] = { 0 };
 	for (int t = 0; t < MENU_TABS; t++) {
 		int n = menu_tab_count(t);
-		CHECK(n >= 1 && n <= MENU_ROWS);
+		CHECK(n >= (t != TAB_CONTROLS) && n <= MENU_ROWS);   // (Controls: text only)
 		CHECK_EQ(kMenuTabItems[t][n], -1);      // ends the tab
 		for (int r = 0; r < n; r++) {
 			int it = kMenuTabItems[t][r];
@@ -349,7 +349,7 @@ TEST(f10_readme_table_matches_the_panel)
 		int t;
 		for (t = 0; t < MENU_TABS && strcmp(cell[0], kMenuTab[t]); t++) {}
 		if (t == MENU_TABS) continue;            // the header, or another table
-		if (t != tab) { CHECK_EQ(t, tab + 1); CHECK_EQ(row, menu_tab_count(tab)); tab = t; row = 0; }
+		if (t != tab) { CHECK_EQ(t, tab + 1 + (tab + 1 == TAB_CONTROLS)); CHECK_EQ(row, menu_tab_count(tab)); tab = t; row = 0; }   // (Controls has no rows)
 		REQUIRE(row < menu_tab_count(t));
 		int it = kMenuTabItems[t][row++];
 		rows++;
@@ -407,6 +407,57 @@ TEST(f9_battle_panel_has_the_battle_tabs)
 	CHECK(g_menuOpen && g_menuBattle); CHECK_EQ(g_menuTab, TAB_MOVEMENT);
 	CHECK(menu_key(VK_ESCAPE)); CHECK(!g_menuOpen);
 	SetRectEmpty(&g_menuBattleLinkW);
+	g_menuOpen = FALSE; g_menuMods = g_menuBattle = FALSE; g_menuTab = 0; g_back = back;
+	g_tabOf[PANEL_HD] = 0; g_tabOf[PANEL_BATTLE] = TAB_BATTLES;
+	t_shipped_settings();
+}
+TEST(f9_controls_tab_only_with_modern)
+{
+	t_shipped_settings();
+	Surface *back = g_back; g_back = NULL;      // (the panel isn't drawn: no game to draw it)
+	BOOL set = g_bcSet, ok = g_bcOk, modern = g_bcModern, in = g_bcInBattle;
+	int state = *(int *)0x0057c8fc, mp = *(int *)0x00553030;
+	g_bcOk = TRUE; g_bcSet = g_bcModern = g_bcInBattle = FALSE;
+	*(int *)0x0057c8fc = 0; *(int *)0x00553030 = 0;
+	g_menuOpen = FALSE; g_menuMods = g_menuBattle = FALSE; g_menuTab = 0;
+	g_tabOf[PANEL_HD] = 0; g_tabOf[PANEL_BATTLE] = TAB_BATTLES;
+	CHECK(!menu_tab_shown(TAB_CONTROLS));       // not on the HD panel
+	CHECK(menu_key(VK_F9));
+	CHECK(!menu_tab_shown(TAB_CONTROLS));       // Classic: no tab
+	g_bcSet = TRUE;                             // Modern chosen: there at once
+	for (int k = 0; k < MENU_TABS; k++) CHECK_EQ(menu_tab_shown(k), k >= TAB_BATTLES && k <= TAB_CONTROLS);
+	menu_set_tab(TAB_MOVEMENT);
+	menu_set_tab(g_menuTab + 1); CHECK_EQ(g_menuTab, TAB_CONTROLS);
+	menu_set_tab(g_menuTab + 1); CHECK_EQ(g_menuTab, TAB_BATTLES);   // Tab goes through it
+	menu_set_tab(g_menuTab - 1); CHECK_EQ(g_menuTab, TAB_CONTROLS);
+	CHECK_EQ(menu_tab_count(TAB_CONTROLS), 0);  // no rows: these keys change nothing
+	char *before = NULL, *after = NULL;
+	FILE *f = fopen(g_iniPath, "rb");
+	REQUIRE(f);
+	before = calloc(1, 65536); after = calloc(1, 65536);
+	REQUIRE(before && after);
+	fread(before, 1, 65535, f); fclose(f);
+	static const int keys[] = { VK_UP, VK_DOWN, VK_LEFT, VK_RIGHT, VK_RETURN, VK_SPACE };
+	for (int i = 0; i < 6; i++) { CHECK(menu_key(keys[i])); CHECK_EQ(g_menuSel, 0); CHECK_EQ(g_menuTab, TAB_CONTROLS); }
+	f = fopen(g_iniPath, "rb");
+	REQUIRE(f);
+	fread(after, 1, 65535, f); fclose(f);
+	CHECK(before[0] && !strcmp(before, after));
+	free(before); free(after);
+	g_bcSet = FALSE;                            // Classic again while it is open: hidden, the panel on Movement
+	CHECK(!menu_tab_shown(g_menuTab));
+	menu_set_tab(0); CHECK_EQ(g_menuTab, TAB_MOVEMENT);   // (as the panel does when drawn)
+	*(int *)0x0057c8fc = 2; g_bcInBattle = TRUE;   // in a battle
+	g_bcModern = TRUE; CHECK(menu_tab_shown(TAB_CONTROLS));    // one on Modern, Classic chosen for the next
+	*(int *)0x00553030 = 1; CHECK(menu_tab_shown(TAB_CONTROLS));   // multiplayer, the host locked Modern
+	g_bcModern = FALSE; g_bcSet = TRUE;
+	CHECK(!menu_tab_shown(TAB_CONTROLS));       // multiplayer on Classic: the host locked it
+	*(int *)0x00553030 = 0; CHECK(menu_tab_shown(TAB_CONTROLS));   // single player: chosen for the next battle
+	g_bcOk = FALSE; CHECK(!menu_tab_shown(TAB_CONTROLS));      // Modern's hooks failed at start-up
+	CHECK(kModernHead[0]);
+	for (int i = 0; i < MODERN_HELP; i++) CHECK(kModernHelp[i][0] && kModernHelp[i][0][0] && kModernHelp[i][1] && kModernHelp[i][1][0]);
+	g_bcSet = set; g_bcOk = ok; g_bcModern = modern; g_bcInBattle = in;
+	*(int *)0x0057c8fc = state; *(int *)0x00553030 = mp;
 	g_menuOpen = FALSE; g_menuMods = g_menuBattle = FALSE; g_menuTab = 0; g_back = back;
 	g_tabOf[PANEL_HD] = 0; g_tabOf[PANEL_BATTLE] = TAB_BATTLES;
 	t_shipped_settings();

@@ -122,7 +122,8 @@ VIDEOS AND MUSIC
 
 SETTINGS
 Press F10 in the game for the settings panel (Display, Performance and Quality of life; Tab
-switches them; a right-click closes it), F9 for the battle settings (Battles, Battle screen and Movement):
+switches them; a right-click closes it), F9 for the battle settings (Battles, Battle screen and Movement;
+with the Modern battle controls on, Controls lists their mouse buttons and keys):
 most changes apply at once and are saved, the battle fixes from the next battle. F8 is the
 game's own key again. Ctrl+F10 switches the FPS counter. F11 (or Mods on the menu bar) opens Jen With a
 B's Mods. Or edit lords2hd.ini:
