@@ -4021,7 +4021,7 @@ static BYTE g_shown8[MAX_W * GAME_H];
 // the conveniences the patch adds to the game. (F8 is the game's own: it goes back to the last turn.)
 static int g_menuSel, g_menuTab;
 static BOOL g_showScreens = TRUE, g_showTiles = TRUE; // the AI art shown (loaded only if on at start)
-#define MENU_TABS 11
+#define MENU_TABS 13
 static RECT g_menuRow[16], g_menuTabRect[MENU_TABS], g_menuBox, g_menuLink; // in game coordinates, as last drawn
 static int g_menuRows;
 static BOOL g_wantWideSet, g_battleZoomSet;
@@ -4668,36 +4668,43 @@ static void castle_design_check(void)
 	g_cdKind = g_cdLayout = g_cdLastKind = g_cdLastLayout = -1;
 }
 enum { M_UPSCALE, M_SCREENS, M_TILES, M_TEXT, M_WAVES, M_LIMIT, M_TUTORIAL, M_WASD, M_CYCLE, M_WIDE, M_ZOOM, M_ARMY, M_LETTERS, M_RESOUND, M_RENDERER, M_FPS, M_MINIPOP, M_ARROWS, M_WHEEL,
-	M_COUNTY, M_SEASONS, M_BF_PATH, M_BF_GROUP, M_BF_ENGAGE, M_BF_MOPUP, M_AI, M_JEN, M_JEN_RATION, M_JEN_MPMSG,
+	M_COUNTY, M_SEASONS, M_ABAR, M_AGAUGE, M_AREPORT, M_BF_PATH, M_BF_GROUP, M_BF_ENGAGE, M_BF_MOPUP, M_AI,
+	M_BSKEYS, M_BCTRL, M_ASTAR, M_GSPEED, M_CHOKE, M_CATSTOP, M_MUARCH, M_JEN, M_JEN_RATION, M_JEN_MPMSG,
 	M_JEN_FIELDS, M_JEN_PILLAGE, M_JEN_DOOR_IN, M_JEN_DOOR_OUT, M_JEN_WORK, M_JEN_MEN, M_JEN_GARRISON,
 	M_JEN_DESIGN, M_JEN_DESIGN_LAST = M_JEN_DESIGN + 4, M_JEN_SPEED, M_JEN_PLAGUE, M_JEN_POP, M_JEN_UNCAP, M_JEN_RESMUL,
 	M_JEN_ARMY, M_JEN_ICONS, M_JEN_UNIT, M_JEN_STAT, M_JEN_STAT_LAST = M_JEN_STAT + UNIT_STATS - 1, M_JEN_UNIT_C, M_JEN_COST,
 	M_JEN_COST_LAST = M_JEN_COST + UNIT_COSTS - 1, M_COUNT };
-	// (M_BF_*: in the order of BF_*; from M_BF_PATH on: [Game] keys, but the unit rows' [Units] ones; M_JEN_DESIGN + kind;
+	// (M_BF_*: in the order of BF_*; from M_BF_PATH on: [Game] keys, but the unit rows' [Units] ones; M_ABAR to M_AREPORT
+	// and M_BSKEYS to M_MUARCH: the 1.8.0 battle settings (menu18_*); M_JEN_DESIGN + kind;
 	// M_JEN_UNIT / M_JEN_UNIT_C: the unit the rows after them show, M_JEN_STAT + US_*, M_JEN_COST + UC_* - UNIT_STATS)
 static BOOL menu_unit_row(int i) { return (i >= M_JEN_STAT && i <= M_JEN_STAT_LAST) || (i >= M_JEN_COST && i <= M_JEN_COST_LAST); }
 static int menu_unit_stat(int i) { return i <= M_JEN_STAT_LAST ? i - M_JEN_STAT : UNIT_STATS + i - M_JEN_COST; }
 static BOOL menu_design(int i) { return i >= M_JEN_DESIGN && i <= M_JEN_DESIGN_LAST; }
 #define MENU_ROWS 8 // the most rows a tab has: the panel's height
-// Two panels share the tabs: F10's, the patch's own settings (tabs 0 to 3), and the Jen With a B's Mods panel (F11,
+// Two panels share the tabs: F10's, the patch's own settings (tabs 0 to 5), and the Jen With a B's Mods panel (F11,
 // Mods > Mod Menu on the menu bar, or the link on Quality of life while Jen With a B's Mods is on), with its mods in
 // the groups of Jen's Mod Menu - Game, Economy, Building and Unit Mods - and its fixes (MODS_TAB0 on).
-#define MODS_TAB0 4
-#define TAB_GAME 4
-#define TAB_ECONOMY 5
-#define TAB_BUILDINGS 6
-#define TAB_UNITS 7
-#define TAB_STATS 8
-#define TAB_COSTS 9
-#define TAB_FIXES 10
+#define TAB_BATTLES 3
+#define TAB_BSCREEN 4
+#define TAB_MOVEMENT 5
+#define MODS_TAB0 6
+#define TAB_GAME 6
+#define TAB_ECONOMY 7
+#define TAB_BUILDINGS 8
+#define TAB_UNITS 9
+#define TAB_STATS 10
+#define TAB_COSTS 11
+#define TAB_FIXES 12
 static BOOL g_menuMods;   // the open panel is the Jen With a B's Mods one
-static const char *const kMenuTab[MENU_TABS] = { "Display", "Performance", "Quality of life", "Battles",
-	"Game", "Economy", "Buildings", "Units", "Unit stats", "Unit costs", "Fixes" };
+static const char *const kMenuTab[MENU_TABS] = { "Display", "Performance", "Quality of life", "Battles", "Battle screen",
+	"Movement", "Game", "Economy", "Buildings", "Units", "Unit stats", "Unit costs", "Fixes" };
 static const int kMenuTabItems[MENU_TABS][MENU_ROWS + 1] = { // -1 ends a tab
 	{ M_SCREENS, M_TILES, M_TEXT, M_WAVES, M_WIDE, M_COUNTY, M_SEASONS, -1 },
 	{ M_UPSCALE, M_RENDERER, M_LIMIT, M_FPS, -1 },
 	{ M_TUTORIAL, M_WASD, M_ARROWS, M_CYCLE, M_ARMY, M_LETTERS, M_RESOUND, M_JEN, -1 },
 	{ M_AI, M_BF_PATH, M_BF_GROUP, M_BF_ENGAGE, M_BF_MOPUP, M_ZOOM, M_WHEEL, M_MINIPOP, -1 },
+	{ M_BCTRL, M_ABAR, M_AGAUGE, M_AREPORT, M_BSKEYS, -1 },
+	{ M_ASTAR, M_GSPEED, M_CHOKE, M_CATSTOP, M_MUARCH, -1 },
 	{ M_JEN_FIELDS, M_JEN_SPEED, M_JEN_PLAGUE, M_JEN_POP, -1 },
 	{ M_JEN_WORK, M_JEN_MEN, M_JEN_UNCAP, M_JEN_RESMUL, -1 },
 	{ M_JEN_GARRISON, M_JEN_DOOR_IN, M_JEN_DOOR_OUT, M_JEN_DESIGN, M_JEN_DESIGN + 1, M_JEN_DESIGN + 2, M_JEN_DESIGN + 3, M_JEN_DESIGN + 4, -1 },
@@ -4748,10 +4755,14 @@ static const char *menu_desc(int i, int line)
 static int menu_tab_count(int tab) { int n = 0; while (n < MENU_ROWS && kMenuTabItems[tab][n] >= 0) n++; return n; }
 static BOOL menu_tab_shown(int tab) { return g_menuMods ? tab >= MODS_TAB0 : tab < MODS_TAB0; } // the open panel's
 static int menu_tabs_shown(void) { int n = 0; for (int k = 0; k < MENU_TABS; k++) n += menu_tab_shown(k); return n; }
-static BOOL menu_new(int i) { return i == M_ARROWS || i == M_AI || i == M_WHEEL || i == M_COUNTY || i == M_SEASONS || i == M_JEN; } // marked "new"
+static BOOL menu18_row(int i) { return (i >= M_ABAR && i <= M_AREPORT) || (i >= M_BSKEYS && i <= M_MUARCH); }   // (1.8.0's)
+static BOOL menu_new(int i) { return menu18_row(i); } // marked "new"
+static void menu18_value(int i, char *v, int n, BOOL *restart);   // (below, by their switches)
+static void menu18_change(int i);
 static void menu_value(int i, char *v, int n, BOOL *restart)
 {
 	*restart = FALSE;
+	if (menu18_row(i)) { menu18_value(i, v, n, restart); return; }
 	if (menu_design(i)) { // a castle kind's siege map
 		int k = i - M_JEN_DESIGN, c = g_jenDesign[k];
 		snprintf(v, n, "%s%s", c ? kCdName[kCdChoices[k][c - 1]] : "Original", cd_ok() ? "" : " (unavailable)");
@@ -4825,7 +4836,9 @@ static void menu_value(int i, char *v, int n, BOOL *restart)
 static const char *const kMenuLabel[M_COUNT] = { "Upscaling", "AI art: paintings", "AI art: map, units", "Sharp lettering",
 	"Shore waves", "Frame limit", "Tutorial scrolls", "WASD scrolling", ", and . cycle", "Widescreen *", "Battle zoom-out *",
 	"Army panel", "Fresh letters", "Lords2Resounded", "Drawing", "FPS counter", "Minimap outlines", "Arrow key scrolling",
-	"Wheel zoom", "County map zoom-out", "Seasonal Town Center", "Improved pathfinding", "Group cohesion", "Improved engagement", "Mop-Up fix", "Enemy tactics",
+	"Wheel zoom", "County map zoom-out", "Seasonal Town Center", "Army bar", "Strength gauge", "Battle report",
+	"Improved pathfinding", "Group cohesion", "Improved engagement", "Mop-Up fix", "Enemy tactics",
+	"Battle speed keys", "Battle controls", "A* routes", "Group speed", "Waits after chokes", "Catapult stop", "Mop-Up archers",
 	"Jen With a B's Mods", "Food ration fix", "Multiplayer messages", "Weather wrecks fields", "Pillaging", "Inner castle door",
 	"Outer castle door", "Field reclaim work", "Reclaim work a season", "Castle garrisons", "Wooden palisade", "Motte and bailey",
 	"Norman keep", "Stone castle", "Royal castle",   // (these five: kCastleKind)
@@ -4865,6 +4878,7 @@ static void resound_sample(void)
 	PlaySoundA(path, NULL, SND_FILENAME | SND_ASYNC | SND_NODEFAULT);
 }static void menu_change(int i)
 {
+	if (menu18_row(i)) { menu18_change(i); logf_("settings panel: %s changed", kMenuLabel[i]); return; }
 	switch (i) {
 	case M_UPSCALE: g_upscaleCR = (g_upscaleCR + 1) % 3; WritePrivateProfileStringA("Display", "Upscale", g_upscaleCR == 2 ? "fsr" : g_upscaleCR ? "catmullrom" : "bilinear", g_iniPath); break;
 	case M_SCREENS: g_showScreens = !g_showScreens; ini_set("Display", "HDScreens", g_showScreens); break;
@@ -5163,11 +5177,13 @@ static void menu_draw(HDC dc, int vw, int vh, int ox, int oy)
 		SetRect(&g_menuResetW, ox + f1.left, oy + f1.top, ox + f1.right, oy + f1.bottom);
 		SetTextColor(dc, RGB(80, 56, 30));
 	}
-	else if (g_menuTab == 0 || g_menuTab == 3 || menu_link_shown()) {
+	else if (g_menuTab == 0 || g_menuTab == 3 || g_menuTab == TAB_BSCREEN || g_menuTab == TAB_MOVEMENT || menu_link_shown()) {
 		RECT f1 = { bx, by + bh - pad / 2 - 2 * rowH, bx + bw, by + bh - pad / 2 - rowH };
 		if (menu_link_shown()) { SetTextColor(dc, RGB(120, 20, 10)); SetRect(&g_menuLinkW, ox + f1.left, oy + f1.top, ox + f1.right, oy + f1.bottom); }
 		DrawTextA(dc, menu_link_shown() ? kModsLink
 			: g_menuTab == 3 ? "* after a restart; the fixes from the next battle, off in multiplayer games"
+			: g_menuTab == TAB_BSCREEN ? "Controls from the next battle, the rest at once; speed keys single player only"
+			: g_menuTab == TAB_MOVEMENT ? "Routes, speed and waits from the next battle; all off in multiplayer games"
 			: "* after a restart; seasons from the next Town Center visit; the rest at once", -1, &f1, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
 		SetTextColor(dc, RGB(80, 56, 30));
 	}
@@ -9703,7 +9719,7 @@ static void army_panel_keep(void)
 // The settings panel (F10) as one of the game's scrolls: drawn with its own scroll frame and
 // lettering into its picture, like the army scroll, before every flush that would show the place
 // without it. What it covered is kept and put back when it closes.
-#define MS_W (28 * 16) // (wide enough for the four tabs side by side)
+#define MS_W (28 * 16) // (wide enough for the tabs side by side: with six or seven the small lettering)
 #define MS_H (18 * 16) // (tall enough for the Jen With a B's Mods panel's eight rows, two lines of description and Reset)
 static BYTE g_msSnap[MS_W * MS_H], g_msUnder[MS_W * MS_H];
 static int g_msX, g_msY, g_msGen = -1;
@@ -9811,6 +9827,14 @@ static void menu_scroll_draw(void)
 	if (g_menuTab == 0) { // under its 7 rows (the last ends at y0 + 177)
 		ctext("Seasons show from the next Town Center visit", x0, y0 + 188, MS_W, small, ink);
 		ctext("* after a restart, everything else at once", x0, y0 + 202, MS_W, small, ink);
+	}
+	if (g_menuTab == TAB_BSCREEN) { // under its 5 rows (the last ends at y0 + 147)
+		ctext("Battle controls from the next battle, the rest at once", x0, y0 + 200, MS_W, small, ink);
+		ctext("Battle speed keys in single player only", x0, y0 + 214, MS_W, small, ink);
+	}
+	if (g_menuTab == TAB_MOVEMENT) {
+		ctext("Routes, group speed and waits from the next battle", x0, y0 + 200, MS_W, small, ink);
+		ctext("All of them stay off in multiplayer games", x0, y0 + 214, MS_W, small, ink);
 	}
 	if (g_menuTab == 3) { // under its 8 rows (the last ends at y0 + 192), above the keys (y0 + 234)
 		ctext("* after a restart; the fixes from the next battle", x0, y0 + 200, MS_W, small, ink);
@@ -16234,6 +16258,49 @@ static void __cdecl h_route_search(int mode, int sx, int sy, int dx, int dy)
 			else if (g_asLastCost >= 0) blog("path fig %d %d,%d -> %d,%d A* cost %d, over the field's limit: no route for the game", me, sx, sy, dx, dy, g_asLastCost);
 			else blog("path fig %d %d,%d -> %d,%d A* no route", me, sx, sy, dx, dy);
 		}
+	}
+}
+
+// ---------------------------------------------------------------------------------------------
+// The F10 panel's rows for the 1.8.0 battle settings (its Battle screen and Movement tabs), each written to
+// lords2hd.ini at once under the key the patch reads at start-up. The battle screen's bar, gauge and report, the
+// speed keys, the catapult stop and Mop-Up archers act at once; the controls, A* routes, group speed and the waits
+// after chokes from the next battle (battle_reset, bc_sync). A switch whose hooks didn't go in at start-up (it was
+// off then) says "(restart)" when turned on.
+static const char *menu18_onoff(BOOL on) { return on ? "On" : "Off"; }
+static void menu18_value(int i, char *v, int n, BOOL *restart)
+{
+	*restart = FALSE;
+	switch (i) {
+	case M_ABAR: snprintf(v, n, "%s", menu18_onoff(g_abBar)); break;
+	case M_AGAUGE: snprintf(v, n, "%s", menu18_onoff(g_abGauge)); break;
+	case M_AREPORT: snprintf(v, n, "%s", menu18_onoff(g_abReport)); break;
+	case M_BSKEYS: snprintf(v, n, "%s", menu18_onoff(g_bsKeys)); *restart = g_bsKeys && !o_logic_steps; break;
+	case M_BCTRL: snprintf(v, n, "%s", g_bcSet ? "Modern" : "Classic"); *restart = g_bcSet && !g_bcOk; break;
+	case M_ASTAR: snprintf(v, n, "%s", menu18_onoff(g_fixAStar)); *restart = g_fixAStar && !o_route_search; break;
+	case M_GSPEED: snprintf(v, n, "%s", menu18_onoff(g_fixGroupSpeed)); *restart = g_fixGroupSpeed && !o_mover; break;
+	case M_CHOKE: snprintf(v, n, "%s", menu18_onoff(g_fixChokeWait)); *restart = g_fixChokeWait && !o_mover; break;
+	case M_CATSTOP: snprintf(v, n, "%s", menu18_onoff(g_fixCatStop)); *restart = g_fixCatStop && !o_mover; break;
+	case M_MUARCH: snprintf(v, n, "%s", menu18_onoff(g_fixMopUpArchers)); *restart = g_fixMopUpArchers && !o_mopup; break;
+	default: if (n > 0) v[0] = 0; break;
+	}
+}
+static void menu18_change(int i)
+{
+	switch (i) {
+	case M_ABAR: g_abBar = !g_abBar; ini_set("Display", "ArmyBar", g_abBar); break;
+	case M_AGAUGE: g_abGauge = !g_abGauge; ini_set("Display", "StrengthGauge", g_abGauge); break;
+	case M_AREPORT: g_abReport = !g_abReport; ini_set("Display", "BattleReport", g_abReport); break;
+	case M_BSKEYS: g_bsKeys = !g_bsKeys; ini_set("Game", "BattleSpeedKeys", g_bsKeys); break;
+	case M_BCTRL:   // (both: this player's scheme in single player, and the one it asks for in multiplayer)
+		g_bcSet = !g_bcSet; g_battleControls = g_bcSet ? BC_MODERN : BC_CLASSIC;
+		WritePrivateProfileStringA("Game", "BattleControls", g_bcSet ? "Modern" : "Classic", g_iniPath);
+		break;
+	case M_ASTAR: g_fixAStar = !g_fixAStar; ini_set("Game", "PathAStar", g_fixAStar); break;
+	case M_GSPEED: g_fixGroupSpeed = !g_fixGroupSpeed; ini_set("Game", "GroupSpeed", g_fixGroupSpeed); break;
+	case M_CHOKE: g_fixChokeWait = !g_fixChokeWait; ini_set("Game", "ChokeWait", g_fixChokeWait); break;
+	case M_CATSTOP: g_fixCatStop = !g_fixCatStop; ini_set("Game", "CatapultStop", g_fixCatStop); break;
+	case M_MUARCH: g_fixMopUpArchers = !g_fixMopUpArchers; ini_set("Game", "MopUpArchers", g_fixMopUpArchers); break;
 	}
 }
 

@@ -247,14 +247,16 @@ as they are.
 
 ## Settings
 
-Press **F10** in the game: a scroll lists the settings on four tabs, Display, Performance, Quality
-of life and Battles (Tab switches them); click a line (or use the arrow keys and Enter) to change
-it, right-click to close. Most changes apply at once; those marked * (widescreen, battle zoom-out,
-drawing on the graphics card or the processor) after a restart, and the battle fixes from the next
-battle. **Ctrl+F10** switches the FPS counter: off, frames a second, or detailed timings.
+Press **F10** in the game: a scroll lists the settings on six tabs, Display, Performance, Quality
+of life, Battles, Battle screen and Movement (Tab switches them); click a line (or use the arrow keys
+and Enter) to change it, right-click to close. Most changes apply at once; those marked * (widescreen,
+battle zoom-out, drawing on the graphics card or the processor) after a restart, and the battle fixes,
+the battle controls, A* routes, group speed and the waits after chokes from the next battle. A switch
+that was off when the game started says "(restart)" when turned on. **Ctrl+F10** switches the FPS
+counter: off, frames a second, or detailed timings.
 
 The same can be reached with the mouse from the menu bar at the top of the county map and battles,
-which reads File, Options, Help, **Mods**, **HD**: HD opens the scroll at any of its four tabs, and
+which reads File, Options, Help, **Mods**, **HD**: HD opens the scroll at its first four tabs, and
 Mods (while Jen With a B's Mods is on) opens that panel at any of its groups. On the county map at 4:3
 the rival lords' shields leave room for four titles only: there Help is named Mods and its list starts
 with **Mod Menu**, as in Jen's Mod Manager, with the game's help below it.
@@ -288,6 +290,16 @@ with **Mod Menu**, as in Jen's Mod Manager, with the game's help below it.
 | Battles | Battle zoom-out * | On, Off | On | `BattleZoom` |
 | Battles | Wheel zoom | Up to 2x (normal size), Up to 4x, Off | Up to 2x | `WheelZoom` |
 | Battles | Minimap outlines | On, Off | Off | `MinimapPop` |
+| Battle screen | Battle controls | Classic, Modern | Classic | `BattleControls` |
+| Battle screen | Army bar | On, Off | On | `ArmyBar` |
+| Battle screen | Strength gauge | On, Off | On | `StrengthGauge` |
+| Battle screen | Battle report | On, Off | On | `BattleReport` |
+| Battle screen | Battle speed keys | On, Off | On | `BattleSpeedKeys` |
+| Movement | A* routes | On, Off | On | `PathAStar` |
+| Movement | Group speed | On, Off | On | `GroupSpeed` |
+| Movement | Waits after chokes | On, Off | On | `ChokeWait` |
+| Movement | Catapult stop | On, Off | On | `CatapultStop` |
+| Movement | Mop-Up archers | On, Off | Off | `MopUpArchers` |
 | Game | Weather wrecks fields | On (original), Off | On | `FieldDestruction` |
 | Game | Uncapped game speed | Off (original), On | Off | `UncappedSpeed` |
 | Game | Black Death | On (original), Milder, Off | On | `BlackDeath` |

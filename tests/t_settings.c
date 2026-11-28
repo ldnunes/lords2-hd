@@ -162,6 +162,33 @@ TEST(f10_every_item_on_one_tab_with_a_label)
 		CHECK(src && strstr(src, want));         // and read at start-up under the same name
 		free(src);
 	}
+	static const char *const k18[] = {           // the 1.8.0 battle switches: read at start-up as t_ini18 reads them
+		"GetPrivateProfileIntA(\"Display\", \"ArmyBar\", 1,", "GetPrivateProfileIntA(\"Display\", \"StrengthGauge\", 1,",
+		"GetPrivateProfileIntA(\"Display\", \"BattleReport\", 1,", "GetPrivateProfileIntA(\"Game\", \"BattleSpeedKeys\", 1,",
+		"GetPrivateProfileStringA(\"Game\", \"BattleControls\", \"Classic\",", "GetPrivateProfileIntA(\"Game\", \"PathAStar\", 1,",
+		"GetPrivateProfileIntA(\"Game\", \"GroupSpeed\", 1,", "GetPrivateProfileIntA(\"Game\", \"ChokeWait\", 1,",
+		"GetPrivateProfileIntA(\"Game\", \"CatapultStop\", 1,", "GetPrivateProfileIntA(\"Game\", \"MopUpArchers\", 0," };
+	char *src = t_slurp("hd\\lords2hd.c");
+	for (int k = 0; k < (int)(sizeof k18 / sizeof *k18); k++) {
+		if (!src || !strstr(src, k18[k])) printf("    not read at start-up: %s\n", k18[k]);
+		CHECK(src && strstr(src, k18[k]));
+	}
+	free(src);
+}
+
+/* The 1.8.0 battle switches as start-up takes them from the ini when their hooks go in (the made-up game here has
+ * none of those hooks, so install_game_fixes turns A* routes and Mop-Up archers off): the same keys and defaults. */
+static void t_ini18(void)
+{
+	char s[32];
+	g_bsKeys = GetPrivateProfileIntA("Game", "BattleSpeedKeys", 1, g_iniPath) != 0;
+	GetPrivateProfileStringA("Game", "BattleControls", "Classic", s, sizeof s, g_iniPath);
+	g_bcSet = bc_ini_modern(s); g_battleControls = bc_parse(s);
+	g_fixAStar = GetPrivateProfileIntA("Game", "PathAStar", 1, g_iniPath) != 0;
+	g_fixGroupSpeed = GetPrivateProfileIntA("Game", "GroupSpeed", 1, g_iniPath) != 0;
+	g_fixChokeWait = GetPrivateProfileIntA("Game", "ChokeWait", 1, g_iniPath) != 0;
+	g_fixCatStop = GetPrivateProfileIntA("Game", "CatapultStop", 1, g_iniPath) != 0;
+	g_fixMopUpArchers = GetPrivateProfileIntA("Game", "MopUpArchers", 0, g_iniPath) != 0;
 }
 
 /* The settings as a player who just installed has them: the shipped ini, the panel opened. */
@@ -225,6 +252,7 @@ static void t_shipped_settings(void)
 	g_wantWideSet = g_wantWide; g_battleZoomSet = g_battleZoom;
 	*(int *)0x0053f24c = 1;                     // the game's own tutorial option: on, as it ships
 	g_unitSel = 1;                              // the unit rows show archers, as at start-up
+	t_ini18();
 }
 /* The panel's value of an item, as an int. */
 static int t_panel(int i)
@@ -240,6 +268,10 @@ static int t_panel(int i)
 	case M_FPS: return g_statsOn;         case M_MINIPOP: return g_miniPop;     case M_ARROWS: return g_arrowsOn;
 	case M_WHEEL: return g_wheelZoom;     case M_AI: return g_aiLevelSet;       case M_COUNTY: return g_countyZoom;
 	case M_SEASONS: return g_seasons;
+	case M_ABAR: return g_abBar;          case M_AGAUGE: return g_abGauge;      case M_AREPORT: return g_abReport;
+	case M_BSKEYS: return g_bsKeys;       case M_BCTRL: return g_bcSet;         case M_ASTAR: return g_fixAStar;
+	case M_GSPEED: return g_fixGroupSpeed; case M_CHOKE: return g_fixChokeWait; case M_CATSTOP: return g_fixCatStop;
+	case M_MUARCH: return g_fixMopUpArchers;
 	case M_JEN: return g_jenMods;         case M_JEN_RATION: return g_fixRation; case M_JEN_MPMSG: return g_mpMsgFix;
 	case M_JEN_FIELDS: return g_jenFieldLoss; case M_JEN_PILLAGE: return g_jenPillage;
 	case M_JEN_DOOR_IN: return g_jenDoorIn; case M_JEN_DOOR_OUT: return g_jenDoorOut;
@@ -256,6 +288,7 @@ static int t_read_back(int i)
 	read_settings();
 	t_fix_sites();
 	install_game_fixes();
+	t_ini18();
 	switch (i) {
 	case M_SCREENS: return g_hdScreens; case M_TILES: return g_hdTiles; case M_WIDE: return g_wantWide;
 	case M_ZOOM: return g_battleZoom;   case M_RENDERER: return g_gpuWanted;
@@ -355,7 +388,7 @@ TEST(f11_jen_panel_only_with_its_switch)
 	CHECK(g_jenMods);                           // on as shipped: the message fix in
 	CHECK_EQ(*(BYTE *)0x00472f20, 0x75);
 	CHECK(g_rationHooked);
-	for (int k = 0; k < MENU_TABS; k++) CHECK_EQ(menu_tab_shown(k), k < MODS_TAB0);   // F10: the patch's 4 tabs
+	for (int k = 0; k < MENU_TABS; k++) CHECK_EQ(menu_tab_shown(k), k < MODS_TAB0);   // F10: the patch's 6 tabs
 	CHECK(menu_key(VK_F11));                    // F11: the Jen With a B's Mods panel, its own tabs only
 	CHECK(g_menuOpen && g_menuMods);
 	CHECK_EQ(g_menuTab, TAB_GAME);              // Jen's groups: Game, Economy, Building and Unit Mods, then the fixes
@@ -707,7 +740,23 @@ TEST(f10_restart_marks)
 {
 	t_shipped_settings();
 	char v[96]; BOOL rs;
+	// (the 1.8.0 battle switches' hooks, as an install puts them in: stand-ins, never called here)
+	void *was[4] = { (void *)o_route_search, (void *)o_mover, (void *)o_mopup, (void *)o_logic_steps };
+	BOOL bcOk = g_bcOk;
+	o_route_search = (route_search_t)1; o_mover = (mover_t)1; o_mopup = (mopup_t)1; o_logic_steps = (logic_steps_t)1; g_bcOk = TRUE;
 	for (int i = 0; i < M_COUNT; i++) { menu_value(i, v, sizeof v, &rs); CHECK(v[0]); CHECK(!rs); }   // nothing pending after an install
+	menu_change(M_MUARCH); menu_value(M_MUARCH, v, sizeof v, &rs); CHECK(!strcmp(v, "On")); CHECK(!rs);
+	o_mopup = NULL;                             // Mop-Up archers was off at start-up: its hook isn't in
+	menu_value(M_MUARCH, v, sizeof v, &rs); CHECK(rs);
+	menu_change(M_MUARCH); menu_value(M_MUARCH, v, sizeof v, &rs); CHECK(!rs);   // off again: nothing to wait for
+	o_route_search = NULL; menu_value(M_ASTAR, v, sizeof v, &rs); CHECK(rs);
+	o_mover = NULL; menu_value(M_CATSTOP, v, sizeof v, &rs); CHECK(rs);
+	g_bcOk = FALSE; menu_change(M_BCTRL); menu_value(M_BCTRL, v, sizeof v, &rs); CHECK(!strcmp(v, "Modern")); CHECK(rs);
+	CHECK_EQ(g_battleControls, BC_MODERN);      // (the scheme it asks for in multiplayer too)
+	menu_change(M_BCTRL); CHECK(!g_bcSet); CHECK_EQ(g_battleControls, BC_CLASSIC);
+	o_route_search = (route_search_t)was[0]; o_mover = (mover_t)was[1]; o_mopup = (mopup_t)was[2]; o_logic_steps = (logic_steps_t)was[3];
+	g_bcOk = bcOk;
+	t_shipped_settings();
 	menu_change(M_WIDE); menu_value(M_WIDE, v, sizeof v, &rs); CHECK(rs);       // widescreen: after a restart
 	menu_change(M_WIDE); menu_value(M_WIDE, v, sizeof v, &rs); CHECK(!rs);
 	menu_change(M_RENDERER); menu_value(M_RENDERER, v, sizeof v, &rs); CHECK(rs);

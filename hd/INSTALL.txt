@@ -121,8 +121,9 @@ VIDEOS AND MUSIC
   Lords2Resounded tool (github.com/gqzomer/Lords2Resounded) into lords2hd\music.
 
 SETTINGS
-Press F10 in the game for the settings panel (four tabs: Display, Performance, Quality of life and
-Battles; Tab switches them; a right-click closes it): most changes apply at once and are saved, the
+Press F10 in the game for the settings panel (six tabs: Display, Performance, Quality of life,
+Battles, Battle screen and Movement; Tab switches them; a right-click closes it): most changes apply at
+once and are saved, the
 battle fixes from the next battle. F8 is the
 game's own key again. Ctrl+F10 switches the FPS counter. F11 (or Mods on the menu bar) opens Jen With a
 B's Mods. Or edit lords2hd.ini:
