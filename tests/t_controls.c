@@ -54,7 +54,7 @@ static BOOL t_bc_sel(int i) { return FIG(i)[0x09] == BC_SIDE && (FIG(i)[0x0a] & 
 static void t_bc_end(void)
 {
 	g_bcSet = g_bcOk = g_bcModern = g_bcInBattle = FALSE;
-	g_bcClickT = 0; g_bcViewW = g_bcViewH = 0; g_bcFigN = g_bcOrdN = g_bcMkN = 0; g_bcCopied = TRUE;
+	g_bcClickT = 0; g_bcViewW = g_bcViewH = 0; g_bcFigN = g_bcOrdN = g_bcMkN = 0;
 	gp_order = (void *)0x00479e90; gp_select = (void *)0x00478987; gp_sound = (void *)0x00499cb1; gp_recall = NULL;
 	o_select = NULL; o_bc_box = NULL; o_click_order = o_right_click = NULL; o_bc_draw = NULL; o_bc_bar = NULL;
 	g_remote = FALSE; g_remoteMods = 0;
@@ -406,7 +406,7 @@ TEST(controls_modern_marks_in_the_hd_layer)
 	h_bc_bar(2); h_bc_bar(6); h_bc_bar(4);         // a selected man of yours, the enemy, one not selected
 	REQUIRE(g_bcFigN == 1);
 	CHECK_EQ(g_bcFigX[0], 100 + *(int *)(0x004e4030 + (signed char)FIG(2)[0x18] * 0x88 + (signed char)FIG(2)[0x32] * 8));
-	g_bcCopied = TRUE; h_bc_draw();               // copied: the next draw starts a new list
+	h_bc_draw();                                  // the next draw starts a new list
 	CHECK_EQ(g_bcFigN, 0);
 	// a ring in the sprite layer, and the pixels as they were after it
 	DWORD *lay = calloc((size_t)4 * MAX_W * GAME_H, sizeof(DWORD)); BYTE *sh = calloc(MAX_W * GAME_H, 1), *va = calloc(MAX_W * GAME_H, 1);

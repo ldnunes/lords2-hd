@@ -8142,7 +8142,7 @@ static HCURSOR (WINAPI *o_SetCursor)(HCURSOR);
 // is typed; the keys are tracked from the window's own key messages (and the test driver).
 static volatile LONG g_wasd;      // 1 left, 2 right, 4 up, 8 down
 static BOOL g_wasdOn = TRUE;
-// In a Modern battle ([Game] BattleControls=1) the letters don't scroll (they are kept for orders) and the
+// In a Modern battle ([Game] BattleControls=Modern) the letters don't scroll (they are kept for orders) and the
 // arrow keys always do.
 static BOOL bc_modern(void);
 static BOOL wasd_screen(void) { BYTE s = *(BYTE *)0x004eac50; return (g_wasdOn || g_arrowsOn || bc_modern()) && !g_menuOpen && *(int *)0x0052af94 == 3 && (s == 0 || s == 41); }
@@ -13018,7 +13018,7 @@ static void __cdecl h_order(int g, int x, int y, int target, int fire, int forma
 	o_order(g, x, y, target, fire, formation);
 }
 
-// ---- Modern battle controls ([Game] BattleControls=1; 0 Classic, the game's own, the default) ---------------
+// ---- Modern battle controls ([Game] BattleControls=Modern; Classic, the game's own, the default) -------------
 // Single player only. Left selects, right commands: a click on your unit selects its whole group, a box every
 // group with a man inside it, Shift adds them (or takes them away, when all of them were selected already); a
 // right click on the ground moves each selected group, keeping their places to each other, on an enemy attacks
@@ -13026,7 +13026,8 @@ static void __cdecl h_order(int g, int x, int y, int target, int fire, int forma
 // selections, Ctrl+N stores (the game's own), Shift+N adds to one, N selects it, N twice also centres on it.
 // Orders are the game's own (FUN_00479e90), one per group, and also while the battle is paused. The game makes a
 // selection that isn't one whole group into a new group (FUN_00478987): in Modern it never sees one, so groups
-// stay as they are. Taken as a battle starts (bc_sync); in Classic none of these hooks are even put in.
+// stay as they are. Taken as a battle starts (bc_sync, bc_scheme). The hooks always go in; in a Classic battle each
+// only runs the game's own.
 #define BC_PLAYER    (*(int *)0x0057c8cc)
 #define BC_SEL_N     (*(int *)0x00553078)    // selected figures (counted each frame, FUN_00481b9a)
 #define BC_GROUP     (*(int *)0x0053e984)    // the one group the game's own orders and H / V go to
@@ -13220,14 +13221,14 @@ static int bc_target(int x, int y)
 // notes where. The rings go into the HD layer (the zoomed battle's g_btLayer, else the sprite layer) on top of the
 // finished frame just before its copy (bc_marks_paint, from show_frame_dots), the pixels they cover kept, and put
 // back at the next copy where nothing has drawn over them since; only the front half round a man (his legs stand
-// in the back half).
+// in the back half). Seen on screen in the zoomed battle (BattleZoom=1); in the plain battle view a test custom
+// battle had no sprite layer at all (nothing to draw them into) and, given one, didn't show it.
 #define BC_FIG_MAX 0x50
 #define BC_MK_MAX 6000
 #define BC_ORD_MAX 16
 #define BC_ORD_MS 700
 static BOOL g_bcMarksOk;                    // the two draw hooks went in
 static int g_bcFigN, g_bcFigX[BC_FIG_MAX], g_bcFigY[BC_FIG_MAX];   // the last battlefield draw's selected men
-static BOOL g_bcCopied = TRUE;              // copied since the last draw (the next draw starts a new list)
 static int g_bcDrawN, g_bcBarN;             // battlefield draws, highlight bars (the ClickLog line)
 static int g_bcViewC, g_bcViewR, g_bcBaseX, g_bcBaseY;   // that draw's view: first column, row, their frame x, y,
 static int g_bcViewW, g_bcViewH;                         // and how many columns and rows it shows (0: none drawn yet)
@@ -13242,7 +13243,7 @@ static bc_draw_t o_bc_draw;
 static bc_bar_t o_bc_bar;
 static void __cdecl h_bc_draw(void)
 {
-	if (g_bcCopied) { g_bcFigN = 0; g_bcCopied = FALSE; }
+	g_bcFigN = 0;   // (each draw draws every bar: the last one's men are what the frame shows)
 	g_bcDrawN++;
 	g_bcViewC = *(int *)0x004e657c; g_bcViewR = *(int *)0x004e6580;
 	g_bcBaseX = *(int *)0x004e6558; g_bcBaseY = *(int *)0x004e6554;
@@ -13352,7 +13353,6 @@ static void bc_ring(BOOL bt, const BYTE *fb, int pitch, int bx, int by, double c
 static void bc_marks_paint(void)
 {
 	bc_marks_clear();
-	g_bcCopied = TRUE;
 	g_bcMkBt = battle_zoom_on() && g_btLayer;
 	if (!g_bcMarksOk || !bc_modern() || !g_back || !g_primary || !g_primary->pal) return;
 	if (g_clickLog) {   // ([Debug] ClickLog: what the marks had, once a second)
