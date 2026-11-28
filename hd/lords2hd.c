@@ -4681,7 +4681,8 @@ static BOOL menu_unit_row(int i) { return (i >= M_JEN_STAT && i <= M_JEN_STAT_LA
 static int menu_unit_stat(int i) { return i <= M_JEN_STAT_LAST ? i - M_JEN_STAT : UNIT_STATS + i - M_JEN_COST; }
 static BOOL menu_design(int i) { return i >= M_JEN_DESIGN && i <= M_JEN_DESIGN_LAST; }
 #define MENU_ROWS 8 // the most rows a tab has: the panel's height
-// Two panels share the tabs: F10's, the patch's own settings (tabs 0 to 5), and the Jen With a B's Mods panel (F11,
+// Three panels share the tabs: F10's, the patch's own settings (tabs 0 to 2); F9's, the battle settings (TAB_BATTLES to
+// TAB_MOVEMENT; also the link on the HD panel and HD > Battles on the menu bar); and the Jen With a B's Mods panel (F11,
 // Mods > Mod Menu on the menu bar, or the link on Quality of life while Jen With a B's Mods is on), with its mods in
 // the groups of Jen's Mod Menu - Game, Economy, Building and Unit Mods - and its fixes (MODS_TAB0 on).
 #define TAB_BATTLES 3
@@ -4696,7 +4697,13 @@ static BOOL menu_design(int i) { return i >= M_JEN_DESIGN && i <= M_JEN_DESIGN_L
 #define TAB_COSTS 11
 #define TAB_FIXES 12
 static BOOL g_menuMods;   // the open panel is the Jen With a B's Mods one
-static const char *const kMenuTab[MENU_TABS] = { "Display", "Performance", "Quality of life", "Battles", "HUD",
+static BOOL g_menuBattle; // the open panel is the battle settings one (F9: tabs TAB_BATTLES to TAB_MOVEMENT)
+#define PANEL_HD 0
+#define PANEL_MODS 1
+#define PANEL_BATTLE 2
+static int menu_panel(void) { return g_menuMods ? PANEL_MODS : g_menuBattle ? PANEL_BATTLE : PANEL_HD; }
+static const char *menu_title(void) { return g_menuMods ? "Jen With a B's Mods" : g_menuBattle ? "Battle  settings" : "Lords of the Realm II HD"; }
+static const char *const kMenuTab[MENU_TABS] = { "Display", "Performance", "Quality of life", "Battles", "Battle screen",
 	"Movement", "Game", "Economy", "Buildings", "Units", "Unit stats", "Unit costs", "Fixes" };
 static const int kMenuTabItems[MENU_TABS][MENU_ROWS + 1] = { // -1 ends a tab
 	{ M_SCREENS, M_TILES, M_TEXT, M_WAVES, M_WIDE, M_COUNTY, M_SEASONS, -1 },
@@ -4753,7 +4760,10 @@ static const char *menu_desc(int i, int line)
 	return i >= M_JEN_RATION && i < M_JEN_DESIGN ? kDesc[i - M_JEN_RATION][line != 0] : NULL;
 }
 static int menu_tab_count(int tab) { int n = 0; while (n < MENU_ROWS && kMenuTabItems[tab][n] >= 0) n++; return n; }
-static BOOL menu_tab_shown(int tab) { return g_menuMods ? tab >= MODS_TAB0 : tab < MODS_TAB0; } // the open panel's
+static BOOL menu_tab_shown(int tab) // the open panel's
+{
+	return g_menuMods ? tab >= MODS_TAB0 : g_menuBattle ? tab >= TAB_BATTLES && tab < MODS_TAB0 : tab < TAB_BATTLES;
+}
 static int menu_tabs_shown(void) { int n = 0; for (int k = 0; k < MENU_TABS; k++) n += menu_tab_shown(k); return n; }
 static BOOL menu18_row(int i) { return (i >= M_ABAR && i <= M_AREPORT) || (i >= M_BSKEYS && i <= M_MUARCH); }   // (1.8.0's)
 static BOOL menu_new(int i) { return menu18_row(i); } // marked "new"
@@ -4989,10 +4999,10 @@ static volatile LONG g_menuGen; // bumped at every change: the scroll is drawn a
 static void menu_scroll_keep(void);
 // at once, not at the game's next frame (the main menu shows few)
 static void menu_redraw(void) { InterlockedIncrement(&g_menuGen); menu_scroll_keep(); InterlockedExchange(&g_forcePresent, 1); mark_dirty(); }
-static int g_tabOf[2] = { 0, MODS_TAB0 };   // the tab each panel was last left on (menu_show_panel)
+static int g_tabOf[3] = { 0, MODS_TAB0, TAB_BATTLES };   // the tab each panel was last left on (menu_show_panel)
 static void menu_toggle(void)
 {
-	if (g_menuOpen) g_tabOf[g_menuMods] = g_menuTab;
+	if (g_menuOpen) g_tabOf[menu_panel()] = g_menuTab;
 	if (!g_menuOpen) {
 		g_wantWideSet = GetPrivateProfileIntA("Display", "Wide", 1, g_iniPath) != 0;
 		g_battleZoomSet = GetPrivateProfileIntA("Display", "BattleZoom", 1, g_iniPath) != 0;
@@ -5008,14 +5018,16 @@ static void menu_set_tab(int tab) // (Tab / Shift+Tab step over a tab that isn't
 	while (!menu_tab_shown(tab)) tab = (tab + step + MENU_TABS) % MENU_TABS;
 	g_menuTab = tab; g_menuSel = 0;
 }
-// Shows one of the two panels (opening it if closed), each back at the tab it was last left on.
-static void menu_show_panel(BOOL mods)
+// Shows one of the three panels (PANEL_HD, PANEL_MODS, PANEL_BATTLE; opening it if closed), each back at the tab
+// it was last left on.
+static void menu_show_panel(int panel)
 {
-	if (g_menuOpen) g_tabOf[g_menuMods] = g_menuTab;
-	if (g_menuMods != mods) g_menuSel = 0;
-	g_menuMods = mods;
-	g_menuTab = g_tabOf[mods];
-	if (!menu_tab_shown(g_menuTab)) menu_set_tab(mods ? MODS_TAB0 : 0);
+	if (g_menuOpen) g_tabOf[menu_panel()] = g_menuTab;
+	if (panel < PANEL_HD || panel > PANEL_BATTLE) panel = PANEL_HD;
+	if (menu_panel() != panel) g_menuSel = 0;
+	g_menuMods = panel == PANEL_MODS; g_menuBattle = panel == PANEL_BATTLE;
+	g_menuTab = g_tabOf[panel];
+	if (!menu_tab_shown(g_menuTab)) { g_menuTab = panel == PANEL_MODS ? MODS_TAB0 : panel == PANEL_BATTLE ? TAB_BATTLES : 0; g_menuSel = 0; }
 	if (!g_menuOpen) menu_toggle(); else menu_redraw();
 }
 // A key while the panel is open (or F10 to open it). TRUE: it was the panel's.
@@ -5030,9 +5042,11 @@ static BOOL menu_key(int vk)
 		InterlockedExchange(&g_forcePresent, 1); mark_dirty();
 		return TRUE;
 	}
-	// F10: the patch's settings; F11: Jen With a B's Mods (while on). The other panel's key switches to it; its own closes it.
-	if (vk == VK_F10) { if (g_menuOpen && !g_menuMods) menu_toggle(); else menu_show_panel(FALSE); return TRUE; }
-	if (vk == VK_F11 && (g_jenMods || (g_menuOpen && g_menuMods))) { if (g_menuOpen && g_menuMods) menu_toggle(); else menu_show_panel(TRUE); return TRUE; }
+	// F10: the patch's settings; F9: the battle settings; F11: Jen With a B's Mods (while on). Another panel's key
+	// switches to it; its own closes it. (The game has no F9: none of its key handlers reads 0x78.)
+	if (vk == VK_F10) { if (g_menuOpen && menu_panel() == PANEL_HD) menu_toggle(); else menu_show_panel(PANEL_HD); return TRUE; }
+	if (vk == VK_F9 && !mod_down(VK_CONTROL)) { if (g_menuOpen && g_menuBattle) menu_toggle(); else menu_show_panel(PANEL_BATTLE); return TRUE; }
+	if (vk == VK_F11 && (g_jenMods || (g_menuOpen && g_menuMods))) { if (g_menuOpen && g_menuMods) menu_toggle(); else menu_show_panel(PANEL_MODS); return TRUE; }
 	if (!g_menuOpen) return FALSE;
 	int n = menu_tab_count(g_menuTab);
 	switch (vk) {
@@ -5055,13 +5069,17 @@ static const char kResetLink[] = "Reset all to default";
 // The line under Quality of life's rows that opens the Jen With a B's Mods panel (while Jen With a B's Mods is on).
 static BOOL menu_link_shown(void) { return !g_menuMods && g_menuTab == 2 && g_jenMods; }
 static const char kModsLink[] = "Jen With a B's Mods: press F11 or click here";
+// The line on the HD panel's tabs that opens the battle settings panel.
+static RECT g_menuBattleLink, g_menuBattleLinkW;   // (scroll, plain panel)
+static const char kBattleLink[] = "Battle settings: press F9 or click here";
 // A click while the panel is open: window and game coordinates.
 static void menu_click(int wx, int wy, int gx, int gy)
 {
 	BOOL sc = g_msDrawn;
 	POINT p = { sc ? gx : wx, sc ? gy : wy };
 	const RECT *tabs = sc ? g_menuTabRect : g_menuTabRectW, *rows = sc ? g_menuRow : g_menuRowW, *box = sc ? &g_menuBox : &g_menuBoxW;
-	if (menu_link_shown() && PtInRect(sc ? &g_menuLink : &g_menuLinkW, p)) { menu_show_panel(TRUE); return; }
+	if (menu_link_shown() && PtInRect(sc ? &g_menuLink : &g_menuLinkW, p)) { menu_show_panel(PANEL_MODS); return; }
+	if (menu_panel() == PANEL_HD && PtInRect(sc ? &g_menuBattleLink : &g_menuBattleLinkW, p)) { menu_show_panel(PANEL_BATTLE); return; }
 	if (g_menuMods && PtInRect(sc ? &g_menuReset : &g_menuResetW, p)) { menu_reset_jen(); menu_redraw(); return; }
 	for (int k = 0; k < MENU_TABS; k++) if (PtInRect(&tabs[k], p)) { if (k != g_menuTab) menu_set_tab(k); menu_redraw(); return; }
 	for (int i = 0; i < g_menuRows; i++)
@@ -5110,7 +5128,7 @@ static void menu_draw(HDC dc, int vw, int vh, int ox, int oy)
 	SetBkMode(dc, TRANSPARENT);
 	SetTextColor(dc, RGB(120, 20, 10));
 	RECT t = { bx, by + pad / 2, bx + bw, by + pad / 2 + rowH * 3 / 2 };
-	DrawTextA(dc, g_menuMods ? "Jen With a B's Mods" : "Lords of the Realm II HD", -1, &t, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+	DrawTextA(dc, menu_title(), -1, &t, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
 	// the tabs, on a line across the panel; the open one joins the paper below it
 	int ty = by + pad / 2 + rowH * 2, th = rowH * 5 / 4, tw = fh * 8, gap = fh / 2, tx0 = bx + (bw - tabs * tw - (tabs - 1) * gap) / 2, lw = max(1, fh / 12);
 	RECT ln = { bx + pad / 2, ty + th - lw, bx + bw - pad / 2, ty + th };
@@ -5187,8 +5205,17 @@ static void menu_draw(HDC dc, int vw, int vh, int ox, int oy)
 			: "* after a restart; seasons from the next Town Center visit; the rest at once", -1, &f1, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
 		SetTextColor(dc, RGB(80, 56, 30));
 	}
+	SetRectEmpty(&g_menuBattleLinkW);
+	if (menu_panel() == PANEL_HD) { // the way to the battle settings panel
+		RECT f0 = { bx, by + bh - pad / 2 - 3 * rowH, bx + bw, by + bh - pad / 2 - 2 * rowH };
+		SetTextColor(dc, RGB(120, 20, 10));
+		DrawTextA(dc, kBattleLink, -1, &f0, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+		SetRect(&g_menuBattleLinkW, ox + f0.left, oy + f0.top, ox + f0.right, oy + f0.bottom);
+		SetTextColor(dc, RGB(80, 56, 30));
+	}
 	RECT f = { bx, by + bh - pad / 2 - rowH, bx + bw, by + bh - pad / 2 };
 	DrawTextA(dc, g_menuMods ? "Tab switches tabs  -  Click or Enter to change  -  F11 or Esc to close, F10 for the HD settings"
+		: g_menuBattle ? "Tab switches tabs  -  Click or Enter to change  -  F9 or Esc to close, F10 for the HD settings"
 		: "Tab switches tabs  -  Click or Enter to change  -  F10 or Esc to close", -1, &f, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
 	SelectObject(dc, old);
 	DeleteObject(title); DeleteObject(font); DeleteObject(bold); DeleteObject(small);
@@ -9143,9 +9170,10 @@ static void menu_pending_tick(void)
 	if (what >= 5) {
 		if (!g_jenMods) return;
 		if (what > 5) g_tabOf[1] = MODS_TAB0 + what - 6;
-		menu_show_panel(TRUE);
+		menu_show_panel(PANEL_MODS);
 	}
-	else { g_tabOf[0] = what - 1; menu_show_panel(FALSE); }
+	else if (what - 1 >= TAB_BATTLES) { g_tabOf[PANEL_BATTLE] = what - 1; menu_show_panel(PANEL_BATTLE); }   // (Battles: its own panel)
+	else { g_tabOf[PANEL_HD] = what - 1; menu_show_panel(PANEL_HD); }
 	logf_("menu bar: %s", what == 5 ? "Mod Menu" : what > 5 ? kModsLine[what - 6] : kMenuTab[what - 1]);
 }
 static void menu_bar_install(void)
@@ -9781,7 +9809,7 @@ static void menu_scroll_draw(void)
 	BYTE savedScreen = *(BYTE *)0x004eac50;
 	if (savedScreen == 0x1c || savedScreen == 0x1f) *(BYTE *)0x004eac50 = 0;
 	((void (__cdecl *)(int, int, int, int))0x004093e0)(x0, y0, MS_W / 16, MS_H / 16);
-	ctext(g_menuMods ? "Jen With a B's Mods" : "Lords of the Realm II HD", x0, y0 + 18, MS_W, title, ink);
+	ctext(menu_title(), x0, y0 + 18, MS_W, title, ink);
 	if (!menu_tab_shown(g_menuTab)) menu_set_tab(0);
 	{ // the tabs side by side, spaced by their own widths; the open one red and underlined. With the
 	  // fifth (Jen With a B's Mods) they may not fit: the gaps shrink, then the small lettering is used.
@@ -9854,7 +9882,13 @@ static void menu_scroll_draw(void)
 		int w = width(kResetLink, small);
 		SetRect(&g_menuReset, x0 + (MS_W - w) / 2 - 8, y0 + 227, x0 + (MS_W + w) / 2 + 8, y0 + 243);
 	}
-	const char *keys = g_menuMods ? "Click to change; F10: the HD settings" : "Click to change, right-click to close";
+	SetRectEmpty(&g_menuBattleLink);
+	if (menu_panel() == PANEL_HD) { // the way to the battle settings panel, above the keys
+		ctext(kBattleLink, x0, y0 + 230, MS_W, small, red);
+		int w = width(kBattleLink, small);
+		SetRect(&g_menuBattleLink, x0 + (MS_W - w) / 2 - 8, y0 + 227, x0 + (MS_W + w) / 2 + 8, y0 + 243);
+	}
+	const char *keys = g_menuMods || g_menuBattle ? "Click to change; F10: the HD settings" : "Click to change, right-click to close";
 	ctext(keys, x0, y0 + MS_H - 38, MS_W, (void *)0x005cbfb0, ink); // the keys apart, in the game's fourth lettering (its battle numbers)
 	SetRect(&g_menuBox, x0, y0, x0 + MS_W, y0 + MS_H);
 	*(BYTE *)0x004eac50 = savedScreen;
@@ -16262,7 +16296,7 @@ static void __cdecl h_route_search(int mode, int sx, int sy, int dx, int dy)
 }
 
 // ---------------------------------------------------------------------------------------------
-// The F10 panel's rows for the 1.8.0 battle settings (its HUD and Movement tabs), each written to
+// The F10 panel's rows for the 1.8.0 battle settings (the battle settings' Battle screen and Movement tabs), each written to
 // lords2hd.ini at once under the key the patch reads at start-up. The battle screen's bar, gauge and report, the
 // speed keys, the catapult stop and Mop-Up archers act at once; the controls, A* routes, group speed and the waits
 // after chokes from the next battle (battle_reset, bc_sync). A switch whose hooks didn't go in at start-up (it was

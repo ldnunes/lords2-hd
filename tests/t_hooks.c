@@ -246,6 +246,10 @@ TEST(hooks_menu_bar_mods_and_hd)   // the menu bar: Help named Mods (Mod Menu fi
 	for (int i = 0; i < 6; i++) menu_pending_tick();
 	CHECK(g_menuOpen && !g_menuMods); CHECK_EQ(g_menuTab, 2);
 	menu_toggle();
+	bar_hd3();                                                // HD > Battles: the battle settings panel
+	for (int i = 0; i < 6; i++) menu_pending_tick();
+	CHECK(g_menuOpen && g_menuBattle); CHECK_EQ(g_menuTab, TAB_BATTLES);
+	menu_toggle();
 	bar_mod_menu();                                           // (Help as) Mods > Mod Menu: the Jen With a B's Mods panel
 	for (int i = 0; i < 6; i++) menu_pending_tick();
 	CHECK(g_menuOpen && g_menuMods);
@@ -258,7 +262,7 @@ TEST(hooks_menu_bar_mods_and_hd)   // the menu bar: Help named Mods (Mod Menu fi
 	for (int i = 0; i < 6; i++) menu_pending_tick();
 	CHECK(g_menuOpen && g_menuMods); CHECK_EQ(g_menuTab, TAB_FIXES);
 	menu_toggle();
-	g_menuMods = FALSE; g_menuTab = 0; g_remote = remote; g_back = back;
+	g_menuMods = g_menuBattle = FALSE; g_menuTab = 0; g_remote = remote; g_back = back;
 	free(log);
 	t_unmap_game();
 }

@@ -112,8 +112,8 @@ The screenshots are hosted on the release: this repository holds no game art.
 - Mop-Up hunts down every enemy it can walk to, and your orders still take over; only knights and macemen go
   a long way round for one, slower troops take the enemy at hand
 - A tougher computer if you want one: Hard and Legendary enemy tactics (see Game fixes)
-- Each of these on its own switch, on F10's Battles tab
-- Troops outlined on the battle minimap, if you like (F10 → Battles)
+- Each of these on its own switch, on the Battles tab of the battle settings (F9)
+- Troops outlined on the battle minimap, if you like (F9 → Battles)
 
 **Comfort**
 - An in-game settings panel on F10, drawn as one of the game's scrolls; an FPS counter on Ctrl+F10
@@ -134,7 +134,7 @@ The screenshots are hosted on the release: this repository holds no game art.
 Bugs of the original game are fixed in single player, each with its own switch under `[Game]` in
 `lords2hd.ini`:
 
-- **Mop-Up** (`MopUpFix`, F10 → Battles → Mop-Up fix): your troops keep fighting after their first
+- **Mop-Up** (`MopUpFix`, F9 → Battles → Mop-Up fix): your troops keep fighting after their first
   kill instead of standing idle, and pick the nearest enemy they can actually reach
 - **Improved pathfinding** (`JitterFix`): no stepping back and forth, no swapping places over and over
 - **Group cohesion** (`GroupMoveFix`): groups keep together round obstacles
@@ -145,7 +145,7 @@ Bugs of the original game are fixed in single player, each with its own switch u
 - **Wheat** (`WheatFix`): a wheat field lost after planting costs its grain once, not twice
 - **Besieged castles** (`SiegeGarrisonFix`): no army can enter or strengthen a castle under siege
 
-Not a fix but a choice: **Enemy tactics** (`BattleAI`, F10 → Battles). Normal is the game's own battle AI.
+Not a fix but a choice: **Enemy tactics** (`BattleAI`, F9 → Battles). Normal is the game's own battle AI.
 On Hard, in field battles, the computer picks attack or defence once instead of switching every few
 seconds, keeps its archers behind its soldiers (shooting, stepping back from yours, and walking up into
 range when its soldiers are fighting out of their reach), sends its
@@ -247,8 +247,10 @@ as they are.
 
 ## Settings
 
-Press **F10** in the game: a scroll lists the settings on six tabs, Display, Performance, Quality
-of life, Battles, HUD (the battle screen) and Movement (Tab switches them); click a line (or use the arrow keys
+Press **F10** in the game: a scroll lists the settings on three tabs, Display, Performance and Quality
+of life (Tab switches them). **F9** opens the battle settings on a scroll of their own, with three
+tabs, Battles, Battle screen and Movement; the line at the bottom of the F10 scroll opens it
+too, and F10 goes back. Click a line (or use the arrow keys
 and Enter) to change it, right-click to close. Most changes apply at once; those marked * (widescreen,
 battle zoom-out, drawing on the graphics card or the processor) after a restart, and the battle fixes,
 the battle controls, A* routes, group speed and the waits after chokes from the next battle. A switch
@@ -256,7 +258,8 @@ that was off when the game started says "(restart)" when turned on. **Ctrl+F10**
 counter: off, frames a second, or detailed timings.
 
 The same can be reached with the mouse from the menu bar at the top of the county map and battles,
-which reads File, Options, Help, **Mods**, **HD**: HD opens the scroll at its first four tabs, and
+which reads File, Options, Help, **Mods**, **HD**: HD opens the scroll at Display, Performance or
+Quality of life, or the battle settings at Battles, and
 Mods (while Jen With a B's Mods is on) opens that panel at any of its groups. On the county map at 4:3
 the rival lords' shields leave room for four titles only: there Help is named Mods and its list starts
 with **Mod Menu**, as in Jen's Mod Manager, with the game's help below it.
@@ -290,11 +293,11 @@ with **Mod Menu**, as in Jen's Mod Manager, with the game's help below it.
 | Battles | Battle zoom-out * | On, Off | On | `BattleZoom` |
 | Battles | Wheel zoom | Up to 2x (normal size), Up to 4x, Off | Up to 2x | `WheelZoom` |
 | Battles | Minimap outlines | On, Off | Off | `MinimapPop` |
-| HUD | Battle controls | Classic, Modern | Classic | `BattleControls` |
-| HUD | Army bar | On, Off | On | `ArmyBar` |
-| HUD | Strength gauge | On, Off | On | `StrengthGauge` |
-| HUD | Battle report | On, Off | On | `BattleReport` |
-| HUD | Battle speed keys | On, Off | On | `BattleSpeedKeys` |
+| Battle screen | Battle controls | Classic, Modern | Classic | `BattleControls` |
+| Battle screen | Army bar | On, Off | On | `ArmyBar` |
+| Battle screen | Strength gauge | On, Off | On | `StrengthGauge` |
+| Battle screen | Battle report | On, Off | On | `BattleReport` |
+| Battle screen | Battle speed keys | On, Off | On | `BattleSpeedKeys` |
 | Movement | A* routes | On, Off | On | `PathAStar` |
 | Movement | Group speed | On, Off | On | `GroupSpeed` |
 | Movement | Waits after chokes | On, Off | On | `ChokeWait` |

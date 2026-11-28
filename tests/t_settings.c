@@ -380,15 +380,46 @@ TEST(f10_readme_table_matches_the_panel)
 	free(md);
 }
 
+
+TEST(f9_battle_panel_has_the_battle_tabs)
+{
+	t_shipped_settings();
+	Surface *back = g_back; g_back = NULL;      // (the panel isn't drawn: no game to draw it)
+	g_menuOpen = FALSE; g_menuMods = g_menuBattle = FALSE; g_menuTab = 0;
+	g_tabOf[PANEL_HD] = 0; g_tabOf[PANEL_BATTLE] = TAB_BATTLES;
+	CHECK(menu_key(VK_F9));                     // F9: the battle settings, their own tabs only
+	CHECK(g_menuOpen && g_menuBattle && !g_menuMods); CHECK_EQ(g_menuTab, TAB_BATTLES);
+	for (int k = 0; k < MENU_TABS; k++) CHECK_EQ(menu_tab_shown(k), k >= TAB_BATTLES && k <= TAB_MOVEMENT);
+	CHECK(!strcmp(menu_title(), "Battle  settings"));   // (two spaces: the title lettering's space is narrow)
+	menu_set_tab(g_menuTab + 1); CHECK_EQ(g_menuTab, TAB_BSCREEN);
+	menu_set_tab(g_menuTab + 1); CHECK_EQ(g_menuTab, TAB_MOVEMENT);
+	menu_set_tab(g_menuTab + 1); CHECK_EQ(g_menuTab, TAB_BATTLES);   // Tab wraps within the panel
+	menu_set_tab(g_menuTab - 1); CHECK_EQ(g_menuTab, TAB_MOVEMENT);
+	CHECK(menu_key(VK_F10));                    // F10 from it: the HD settings
+	CHECK(g_menuOpen && !g_menuBattle); CHECK_EQ(g_menuTab, 0);
+	for (int k = 0; k < MENU_TABS; k++) CHECK_EQ(menu_tab_shown(k), k < TAB_BATTLES);
+	CHECK(menu_key(VK_F9)); CHECK(g_menuBattle); CHECK_EQ(g_menuTab, TAB_MOVEMENT);   // back where it was left
+	CHECK(menu_key(VK_F9)); CHECK(!g_menuOpen);                                     // its own key closes it
+	CHECK(menu_key(VK_F10)); CHECK(!g_menuBattle);
+	SetRect(&g_menuBattleLinkW, 100, 100, 300, 120); g_msDrawn = 0;   // the HD panel's line to it
+	SetRectEmpty(&g_menuLinkW); SetRectEmpty(&g_menuResetW);
+	menu_click(150, 110, 0, 0);
+	CHECK(g_menuOpen && g_menuBattle); CHECK_EQ(g_menuTab, TAB_MOVEMENT);
+	CHECK(menu_key(VK_ESCAPE)); CHECK(!g_menuOpen);
+	SetRectEmpty(&g_menuBattleLinkW);
+	g_menuOpen = FALSE; g_menuMods = g_menuBattle = FALSE; g_menuTab = 0; g_back = back;
+	g_tabOf[PANEL_HD] = 0; g_tabOf[PANEL_BATTLE] = TAB_BATTLES;
+	t_shipped_settings();
+}
 TEST(f11_jen_panel_only_with_its_switch)
 {
 	t_shipped_settings();
 	Surface *back = g_back; g_back = NULL;      // (the panel isn't drawn: no game to draw it)
-	g_menuOpen = FALSE; g_menuMods = FALSE; g_menuTab = 0;
+	g_menuOpen = FALSE; g_menuMods = g_menuBattle = FALSE; g_menuTab = 0;
 	CHECK(g_jenMods);                           // on as shipped: the message fix in
 	CHECK_EQ(*(BYTE *)0x00472f20, 0x75);
 	CHECK(g_rationHooked);
-	for (int k = 0; k < MENU_TABS; k++) CHECK_EQ(menu_tab_shown(k), k < MODS_TAB0);   // F10: the patch's 6 tabs
+	for (int k = 0; k < MENU_TABS; k++) CHECK_EQ(menu_tab_shown(k), k < TAB_BATTLES);   // F10: the patch's 3 tabs (the battle ones: F9)
 	CHECK(menu_key(VK_F11));                    // F11: the Jen With a B's Mods panel, its own tabs only
 	CHECK(g_menuOpen && g_menuMods);
 	CHECK_EQ(g_menuTab, TAB_GAME);              // Jen's groups: Game, Economy, Building and Unit Mods, then the fixes
@@ -425,7 +456,7 @@ TEST(f11_jen_panel_only_with_its_switch)
 	CHECK_EQ(*(BYTE *)0x00472f20, 0x0F); CHECK_EQ(*(DWORD *)0x00472f22, 0x17);
 	menu_change(M_JEN_MPMSG);
 	CHECK_EQ(*(BYTE *)0x00472f20, 0x75);
-	g_menuOpen = FALSE; g_menuMods = FALSE; g_menuTab = 0; g_back = back;
+	g_menuOpen = FALSE; g_menuMods = g_menuBattle = FALSE; g_menuTab = 0; g_back = back;
 	t_shipped_settings();
 }
 TEST(jen_castle_mods_go_in_and_out)
