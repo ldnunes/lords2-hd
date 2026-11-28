@@ -316,7 +316,7 @@ TEST(controls_modern_hooks_go_in)   // Modern's hooks go in on the exe whatever 
 	t_bc_end();
 }
 
-TEST(controls_modern_h_and_v_reform_every_selected_group)
+TEST(controls_modern_l_and_c_reform_every_selected_group)
 {
 	t_bc_battle(TRUE);
 	t_bc_army();
@@ -324,7 +324,7 @@ TEST(controls_modern_h_and_v_reform_every_selected_group)
 	*(int *)0x0057a0cc = 0; *(int *)0x00553c6c = 0;
 	BYTE both[0x51] = { 0 }; both[5] = both[6] = 1;
 	bc_apply(both, TRUE);
-	CHECK(bc_char('h'));
+	CHECK(bc_char('l'));
 	REQUIRE(t_bc_orders == 2);
 	CHECK_EQ(t_bc_og[0], 5); CHECK_EQ(t_bc_ox[0], 11); CHECK_EQ(t_bc_oy[0], 10); CHECK_EQ(t_bc_of[0], 1);
 	CHECK_EQ(t_bc_og[1], 6); CHECK_EQ(t_bc_ox[1], 20); CHECK_EQ(t_bc_oy[1], 10); CHECK_EQ(t_bc_of[1], 1);
@@ -332,19 +332,72 @@ TEST(controls_modern_h_and_v_reform_every_selected_group)
 	CHECK_EQ(*(int *)0x0059154c, 1);
 	for (int i = 1; i <= 5; i++) CHECK(t_bc_sel(i));   // still both selected
 	t_bc_orders = 0;
-	CHECK(bc_char('V'));
+	CHECK(bc_char('C'));
 	CHECK_EQ(t_bc_orders, 2); CHECK_EQ(t_bc_of[0], 2); CHECK_EQ(t_bc_of[1], 2);
+	t_bc_orders = 0;
+	CHECK(bc_char('v'));                          // V: a column too, as in Classic
+	CHECK_EQ(t_bc_orders, 2); CHECK_EQ(t_bc_of[0], 2);
 	CHECK(!bc_char('x'));                         // other letters: the game's
 	t_bc_orders = 0;
 	BYTE one[0x51] = { 0 }; one[5] = 1;
 	bc_apply(one, TRUE);
-	CHECK(!bc_char('h'));                         // one group: the game's own H
-	CHECK_EQ(t_bc_orders, 0);
+	CHECK(bc_char('l'));                          // one group: ours too (L isn't the game's)
+	CHECK_EQ(t_bc_orders, 1); CHECK_EQ(t_bc_of[0], 1);
+	BYTE none[0x51] = { 0 };
+	bc_apply(none, TRUE);
+	CHECK(!bc_char('v'));                         // nothing selected: the game gets V
+	CHECK(bc_char('h'));                          // and none of ours
 	t_bc_end();
 	t_bc_battle(FALSE);                           // Classic: the game's
 	t_bc_army();
 	bc_apply(both, TRUE);
 	CHECK(!bc_char('h'));
+	CHECK(!bc_char('l'));
+	t_bc_end();
+}
+
+TEST(controls_modern_letters_send_the_new_orders)   // S stop, H hold, F hold fire, K skirmish, A attack-move, Shift waypoints
+{
+	order_t keepOrder = o_order;
+	BOOL keepOn = g_ordOn;
+	t_bc_battle(TRUE);
+	t_bc_army();
+	o_order = t_order_stub; g_ordOn = TRUE; ord_reset();
+	GRP_S(5, 0x1e) = 11; GRP_S(5, 0x20) = 10; GRP_S(6, 0x1e) = 20; GRP_S(6, 0x20) = 10;
+	*(int *)0x0057a0cc = 0; *(int *)0x00553c6c = 0;
+	BYTE both[0x51] = { 0 }; both[5] = both[6] = 1;
+	bc_apply(both, TRUE);
+	CHECK(bc_char('h'));
+	CHECK(g_ord[5].hold); CHECK(g_ord[6].hold); CHECK(!g_ord[7].hold);   // (7: the enemy's, not selected)
+	CHECK(bc_char('S'));
+	CHECK(!g_ord[5].hold); CHECK(!g_ord[6].hold);
+	CHECK(bc_char('f'));
+	CHECK(order_holding_fire(5)); CHECK(order_holding_fire(6));
+	CHECK(bc_char('f'));                          // again: both had it, so off
+	CHECK(!order_holding_fire(5)); CHECK(!order_holding_fire(6));
+	ord_verb(5, 0, 0, ORD_SKIRMISH | 1);          // one has it: K puts it on for both
+	CHECK(bc_char('k'));
+	CHECK(order_skirmishing(5)); CHECK(order_skirmishing(6));
+	CHECK(bc_char('a'));                          // A waits for a click
+	CHECK(g_bcArmed);
+	CHECK(bc_key(VK_ESCAPE, FALSE));              // Esc: no attack-move, the selection stays
+	CHECK(!g_bcArmed); CHECK(t_bc_sel(1));
+	CHECK(bc_char('A'));
+	BC_CELL_X = 30; BC_CELL_Y = 20; *(int *)0x005533b8 = 0;
+	t_bc_orders = 0;
+	bc_command();                                 // the click: an attack-move each, no plain order
+	CHECK(!g_bcArmed);
+	CHECK_EQ(t_bc_orders, 0);
+	int ax = 0, ay = 0;
+	CHECK(order_attacking(5, &ax, &ay)); CHECK(order_attacking(6, NULL, NULL));
+	CHECK(abs(ax - 30) <= 6 && abs(ay - 20) <= 6);
+	CHECK(t_bc_sel(1)); CHECK(t_bc_sel(4));        // still both selected
+	g_remoteMods = RMOD_SHIFT; g_remote = TRUE;   // Shift + right: a waypoint after the attack-move
+	bc_command();
+	CHECK_EQ(order_queued(5, NULL, NULL), 1); CHECK_EQ(order_queued(6, NULL, NULL), 1);
+	g_remoteMods = 0; g_remote = FALSE;
+	ord_reset();
+	o_order = keepOrder; g_ordOn = keepOn;
 	t_bc_end();
 }
 

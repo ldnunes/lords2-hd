@@ -5472,7 +5472,18 @@ static BOOL fix_on(BOOL fix);
 static BOOL bspeed_on(void) { return fix_on(g_bsKeys) && *(int *)0x0057c8fc == 2 && *(int *)0x0052af94 == 3; }
 static BOOL bspeed_field(void) { BYTE s = *(BYTE *)0x004eac50; return bspeed_on() && s >= 0x28 && s <= 0x2a; }
 static const char *bspeed_name(void) { return kBsName[bspeed_on() ? g_bsLevel : BS_NORMAL]; }
-static BOOL bspeed_note_on(void) { return g_bsNoteT && GetTickCount() - g_bsNoteT < BS_NOTE_MS && bspeed_field(); }
+static char g_bsNoteText[48];      // the note's words (the speed, or a Modern order: battle_note)
+// (the note shows on the battlefield whether or not the speed keys are on: Modern's orders use it too)
+static BOOL bnote_field(void) { BYTE s = *(BYTE *)0x004eac50; return *(int *)0x0057c8fc == 2 && *(int *)0x0052af94 == 3 && s >= 0x28 && s <= 0x2a; }
+static BOOL bspeed_note_on(void) { return g_bsNoteT && GetTickCount() - g_bsNoteT < BS_NOTE_MS && bnote_field(); }
+static void battle_note(const char *s)   // a short note at the top of the battlefield, for BS_NOTE_MS
+{
+	snprintf(g_bsNoteText, sizeof g_bsNoteText, "%s", s);
+	g_bsNoteT = GetTickCount();
+	if (!g_bsNoteT) g_bsNoteT = 1;   // (0 = no note)
+	InterlockedExchange(&g_forcePresent, 1);
+	mark_dirty();
+}
 // The game's steps this frame (FUN_004bb978's count) -> the steps to run. Called every frame, paused too.
 static int bspeed_steps(int n)
 {
@@ -5504,11 +5515,10 @@ static BOOL bspeed_key(WPARAM vk, LPARAM lp)
 	if (lp & 0x40000000) return TRUE;   // held down: one level a press
 	int l = d ? g_bsLevel + d : BS_NORMAL;
 	g_bsLevel = l < 0 ? 0 : l >= BS_LEVELS ? BS_LEVELS - 1 : l;
-	g_bsNoteT = GetTickCount();
-	if (!g_bsNoteT) g_bsNoteT = 1;   // (0 = no note)
+	char s[40];
+	snprintf(s, sizeof s, "Battle speed %s", kBsName[g_bsLevel]);
+	battle_note(s);
 	logf_("battle speed %s", kBsName[g_bsLevel]);
-	InterlockedExchange(&g_forcePresent, 1);
-	mark_dirty();
 	return TRUE;
 }
 // The typed character after one of our keys (+, -, *, =): kept from the game (its text field routine, FUN_00401a20).
@@ -5521,8 +5531,7 @@ static BOOL bspeed_char(WPARAM ch)
 // The note, at the top of the picture (vw x vh), on a DC holding it: a parchment label as the F10 panel's.
 static void bspeed_note_draw(HDC dc, int vw, int vh)
 {
-	char s[40];
-	snprintf(s, sizeof s, "Battle speed %s", kBsName[g_bsLevel]);
+	const char *s = g_bsNoteText;
 	int fh = max(16, vh / 28), pad = fh / 2, edge = max(2, fh / 8);
 	HFONT f = CreateFontA(-fh, 0, 0, 0, FW_BOLD, 0, 0, 0, ANSI_CHARSET, 0, 0, ANTIALIASED_QUALITY, 0, "Georgia");
 	HGDIOBJ o = SelectObject(dc, f);
@@ -13881,6 +13890,34 @@ static int g_bcLastKey; static DWORD g_bcLastKeyT;   // the last 1-9 and when (N
 static BOOL g_bcDrag; static int g_bcDragX, g_bcDragY;   // the right button went down on the field, on that cell
 static DWORD g_bcClickT; static int g_bcClickType;       // the last click on a man of yours: when, his kind (a double click)
 #define BC_LINE_MIN 3                // a right drag at least this many cells long: the groups stand along it
+static BOOL g_bcArmed; static DWORD g_bcArmUsedT;        // A was pressed: the next click on the field is an attack-move
+// Modern's letter keys (SC2's): A attack-move (then a click on the field), S stop, H hold, F hold fire on / off,
+// K skirmish on / off, L line and C column (the game's own H and V, which V still is), for every selected group.
+enum { BCA_NONE, BCA_ATTACK, BCA_STOP, BCA_HOLD, BCA_HOLDFIRE, BCA_SKIRMISH, BCA_LINE, BCA_COLUMN };
+static int bc_letter(WPARAM ch)
+{
+	switch (ch >= 'A' && ch <= 'Z' ? ch + 32 : ch) {
+	case 'a': return BCA_ATTACK;
+	case 's': return BCA_STOP;
+	case 'h': return BCA_HOLD;
+	case 'f': return BCA_HOLDFIRE;
+	case 'k': return BCA_SKIRMISH;
+	case 'l': return BCA_LINE;
+	case 'c': case 'v': return BCA_COLUMN;
+	}
+	return BCA_NONE;
+}
+// B2's orders (below), which Modern's keys send
+static BOOL order_stop(int g);
+static BOOL order_hold(int g);
+static BOOL order_attack_move(int g, int x, int y);
+static BOOL order_queue_add(int g, int x, int y);
+static BOOL order_queue_attack(int g, int x, int y);
+static BOOL order_skirmish(int g, BOOL on);
+static BOOL order_hold_fire(int g, BOOL on);
+static BOOL order_skirmishing(int g);
+static BOOL order_holding_fire(int g);
+static void battle_note(const char *s);
 // the game's functions they call (the tests put stand-ins here)
 static void (__cdecl *gp_order)(int, int, int, int, int, int) = (void *)0x00479e90;
 static void (__cdecl *gp_select)(unsigned) = (void *)0x00478987;
@@ -13902,6 +13939,7 @@ static void bc_sync(void)
 	if (now && !g_bcInBattle) {
 		g_bcModern = bc_scheme();
 		g_bcLastKey = 0;
+		g_bcArmed = FALSE;
 		if (g_bcSet || g_bcModern) logf_("battle controls this battle: %s", g_bcModern ? "Modern" : !g_bcOk ? "Classic (Modern's hooks failed)" : "Classic (multiplayer)");
 	}
 	if (now != g_bcInBattle && (g_bcSet || g_bcModern)) InterlockedExchange(&g_wasd, 0);   // (a scroll key held across: its key-up isn't one there)
@@ -14246,6 +14284,8 @@ static void bc_send(int g, int x, int y, int target, int fire, int formation, BY
 static void bc_command(void)
 {
 	BYTE sel[0x51], after[0x51] = { 0 };
+	BOOL attack = g_bcArmed, queue = bc_shift();   // A before it: an attack-move; Shift: a waypoint after the others
+	g_bcArmed = FALSE;
 	int n = bc_groups(sel);
 	if (!n || *(int *)0x00553c6c) return;
 	int me = BC_PLAYER, x = BC_CELL_X, y = BC_CELL_Y, target = bc_target(x, y), fire = BC_FIRE;
@@ -14269,22 +14309,51 @@ static void bc_command(void)
 		int gx = x, gy = y;
 		if (line) bc_place(x, y, lx[g] - x, ly[g] - y, &gx, &gy);
 		else if (!target && n > 1) bc_place(x, y, sx[g] - mx, sy[g] - my, &gx, &gy);
+		if (!target && (attack || queue)) {   // B2's: an attack-move, a waypoint (with A: one that fights on the way)
+			if (g_blog && g_battleLog >= 1) blog("your order: group %d %s to %d,%d (modern)", g, queue ? attack ? "attack waypoint" : "waypoint" : "attack-move", gx, gy);
+			if (queue) { if (attack) order_queue_attack(g, gx, gy); else order_queue_add(g, gx, gy); }
+			else order_attack_move(g, gx, gy);
+			bc_mark_order(gx, gy, attack);
+			continue;
+		}
 		if (g_blog && g_battleLog >= 1) blog("your order: group %d to %d,%d target %d formation 0 (modern; the game's target %d, on the cell %d)", g, gx, gy, target,
 			BC_TARGET, x >= 0 && x < 80 && y >= 0 && y < 80 ? BCELL(x, y)[5] : -1);
 		bc_send(g, gx, gy, target, fire, 0, after);
 		bc_mark_order(gx, gy, target != 0);
 	}
+	if (!target && (attack || queue)) { battle_note(queue ? "Waypoint" : "Attack-move"); return; }   // (the selection stays as it was)
 	bc_apply(after, FALSE);
 	gp_select((unsigned)me);
 }
-// H or V (FUN_0043c77a, the game's: its one group re-forms where it stands, in a row or a column): with several
-// groups selected each of them does, each where it stands. TRUE: taken.
+// Modern's letter keys (bc_letter), for every selected group. L / C (and V) are the game's H / V (FUN_0043c77a: its one
+// group re-forms where it stands, in a row or a column), each group where it stands; S, H, F, K are B2's orders; A waits
+// for a click on the field (bc_command). TRUE: taken (with nothing selected the game gets V, the rest do nothing).
 static BOOL bc_char(WPARAM ch)
 {
-	int form = ch == 'h' || ch == 'H' ? 1 : ch == 'v' || ch == 'V' ? 2 : 0;
-	if (!form || !bc_input() || *(int *)0x0057c8fc != 2 || *(int *)0x0057a0cc || *(int *)0x00553c6c) return FALSE;
+	int a = bc_letter(ch);
+	if (!a || !bc_input() || *(int *)0x0057c8fc != 2 || *(int *)0x0057a0cc || *(int *)0x00553c6c) return FALSE;
 	BYTE sel[0x51], after[0x51] = { 0 };
-	if (bc_groups(sel) < 2) return FALSE;   // one group (or none): the game's own
+	if (!bc_groups(sel)) return a != BCA_COLUMN;
+	if (a == BCA_ATTACK) { g_bcArmed = TRUE; battle_note("Attack-move: click where"); return TRUE; }
+	g_bcArmed = FALSE;
+	if (a != BCA_LINE && a != BCA_COLUMN) {
+		BOOL on = FALSE;   // F and K: on, unless every selected group has it already
+		for (int g = 1; g < 0x51; g++)
+			if (sel[g] && !(a == BCA_HOLDFIRE ? order_holding_fire(g) : order_skirmishing(g))) on = TRUE;
+		for (int g = 1; g < 0x51; g++) {
+			if (!sel[g]) continue;
+			if (a == BCA_STOP) order_stop(g);
+			else if (a == BCA_HOLD) order_hold(g);
+			else if (a == BCA_HOLDFIRE) order_hold_fire(g, on);
+			else order_skirmish(g, on);
+		}
+		gp_sound(1);
+		battle_note(a == BCA_STOP ? "Stop" : a == BCA_HOLD ? "Hold" : a == BCA_HOLDFIRE ? (on ? "Hold fire" : "Fire at will") :
+			on ? "Skirmish" : "Skirmish off");
+		if (g_blog && g_battleLog >= 1) blog("modern key %c for the selected groups", (char)(ch >= 'A' && ch <= 'Z' ? ch + 32 : ch));
+		return TRUE;
+	}
+	int form = a == BCA_LINE ? 1 : 2;
 	gp_sound(1);
 	*(int *)0x0059154c = form;
 	BOOL first = TRUE;
@@ -14342,6 +14411,7 @@ static void bc_select_all(void)
 static BOOL bc_key(WPARAM vk, BOOL repeat)
 {
 	if (!bc_input()) return FALSE;
+	if (vk == VK_ESCAPE && g_bcArmed) { g_bcArmed = FALSE; return TRUE; }   // A waiting for its click: no attack-move
 	if (vk == VK_ESCAPE) {   // with nothing selected: the game's battle menu
 		BYTE sel[0x51];
 		if (!bc_groups(sel)) return FALSE;
@@ -14369,6 +14439,11 @@ static bc_box_t o_bc_box;
 static void __cdecl h_bc_box(unsigned player, int final, int vc, int vr, int x0, int y0, int x1, int y1)
 {
 	if (!bc_modern() || player != (unsigned)BC_PLAYER) { o_bc_box(player, final, vc, vr, x0, y0, x1, y1); return; }
+	if (g_bcArmed || GetTickCount() - g_bcArmUsedT < 400) {   // A, then a left click: the attack-move (the selection stays)
+		if (final && g_bcArmed && abs(x1 - x0) < 0x19 + 16 && abs(y1 - y0) < 0x19 + 16 && BC_ON_FIELD) { bc_command(); g_bcArmUsedT = GetTickCount(); }
+		else if (final) g_bcArmed = FALSE;   // (a box instead: no attack-move)
+		return;
+	}
 	int hov = BC_HOVER_SEL ? BC_HOVER_SEL : BC_HOVER;
 	BYTE box[0x51], out[0x51];
 	BOOL dbl = FALSE;
@@ -14401,6 +14476,8 @@ typedef int (__cdecl *bc_int_t)(void);
 static bc_int_t o_click_order, o_right_click;
 static int __cdecl h_click_order(void)
 {
+	if (bc_modern() && g_bcArmed && BC_ON_FIELD) { bc_command(); g_bcArmUsedT = GetTickCount(); return 1; }   // A, then a left click
+	if (bc_modern() && GetTickCount() - g_bcArmUsedT < 400) return 1;   // (the same click, its box already took it)
 	if (bc_modern() && BC_ON_FIELD && !BC_HOVER_SEL && !BC_HOVER && *(BYTE *)0x004e65d8 && BC_SEL_N && !*(int *)0x00553c6c) {
 		bc_deselect();
 		return 1;
