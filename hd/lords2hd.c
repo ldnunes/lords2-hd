@@ -14848,7 +14848,7 @@ static void ord_attack_step(int g)
 					int dk = cheb(x, y, FIG_S(k, 0x20), FIG_S(k, 0x22));
 					if (dk < bd) { bd = dk; best = k; }
 				}
-			if (!best) continue;
+			if (!best || bd > AM_LEASH) continue;   // (one too far off would be let go at the next check: it stays)
 			f[0x174] = (BYTE)best; f[0x31] = 8; f[0x2f] = 0; f[0x30] = 0; f[0x164] = 0; f[0x176] = 0;
 			n++;
 		}

@@ -136,12 +136,12 @@ TEST(orders_queue_takes_the_next_waypoint_on_arrival)
 TEST(orders_attack_move_melee_charges_what_it_meets)
 {
 	t_orders_setup();
-	t_ogroup(3, 1, 1, 3, 2, 20, 20); t_unit(1, 1, 20, 20, 3); t_unit(2, 1, 21, 20, 3);
+	t_ogroup(3, 1, 1, 3, 3, 20, 20); t_unit(1, 1, 20, 20, 3); t_unit(2, 1, 21, 20, 3); t_unit(3, 1, 22, 20, 3);
 	t_ogroup(9, 2, 0, 2, 2, 20, 40); t_unit(9, 2, 20, 40, 9); t_unit(10, 2, 21, 41, 9);
 	t_ogroup(11, 2, 0, 2, 1, 60, 60); t_unit(11, 2, 60, 60, 11);
 	h_order(3, 20, 60, 0, 0, ORD_ATTACK);
 	CHECK_EQ(t_ordCalls, 1); CHECK_EQ(t_ordX, 20); CHECK_EQ(t_ordY, 60); CHECK_EQ(g_ord[3].am, AM_WALK);
-	FIG(1)[0x31] = ST_MARCH; FIG(2)[0x31] = ST_MARCH;
+	FIG(1)[0x31] = ST_MARCH; FIG(2)[0x31] = ST_MARCH; FIG(3)[0x31] = ST_MARCH;
 	t_ord_steps(16);                               // nobody near
 	CHECK_EQ(g_ord[3].am, AM_WALK); CHECK_EQ(FIG(1)[0x31], ST_MARCH);
 	t_unit_at(1, 20, 37); t_unit_at(2, 21, 36);    // 3 cells from group 9's units
@@ -149,6 +149,7 @@ TEST(orders_attack_move_melee_charges_what_it_meets)
 	CHECK_EQ(g_ord[3].am, AM_FIGHT);
 	CHECK_EQ(FIG(1)[0x31], ST_CHASE); CHECK_EQ(FIG(1)[0x174], 9);   // each at its nearest man of that group
 	CHECK_EQ(FIG(2)[0x31], ST_CHASE); CHECK_EQ(FIG(2)[0x174], 9);
+	CHECK_EQ(FIG(3)[0x31], ST_MARCH); CHECK_EQ(FIG(3)[0x174], 0);   // one far behind (20 cells) doesn't go
 	CHECK_EQ(GROUP_HUNTING(3), 0);                 // no charge across the field (no hunting flag)
 	FIG(1)[0x31] = ST_MELEE; FIG(2)[0x31] = ST_MELEE;
 	FIG(9)[0x2c] = 0; FIG(10)[0x2c] = 0; GRP_B(9, 0x02) = 0;   // they won
