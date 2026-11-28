@@ -146,7 +146,7 @@ static BOOL t_send(const mp_order *o)
 	return TRUE;
 }
 static mp_order t_order(int group, int x, int y) { mp_order o = { 0 }; o.group = group; o.x = x; o.y = y; return o; }
-static void t_pacer_reset(void) { mp_order_clear(); g_mpo.dropped = 0; t_nsent = 0; t_refuse = 0; g_mpOrderSend = NULL; }
+static void t_pacer_reset(void) { mp_order_clear(); g_mpo.dropped = 0; t_nsent = 0; t_refuse = 0; g_mpOrderSend = ord_mp_send; }
 
 TEST(mp_orders_one_group_a_frame)
 {

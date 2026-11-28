@@ -401,6 +401,122 @@ TEST(controls_modern_letters_send_the_new_orders)   // S stop, H hold, F hold fi
 	t_bc_end();
 }
 
+/* multiplayer: what the game's order message 0x43 would carry (FUN_00445063 reads these as it writes it) */
+static int t_bcn_calls, t_bcn_x[8], t_bcn_y[8], t_bcn_t[8], t_bcn_f[8], t_bcn_num[8], t_bcn_masks;
+static BYTE t_bcn_sel[8][0x51];
+static void __cdecl t_bcn_send(int type, int to)
+{
+	(void)to;
+	if (type != 0x43) return;
+	int k = t_bcn_calls++ & 7;
+	t_bcn_x[k] = *(int *)0x00553f14; t_bcn_y[k] = *(int *)0x00553f18; t_bcn_t[k] = *(int *)0x005533b8;
+	t_bcn_f[k] = *(int *)0x0059154c; t_bcn_num[k] = *(int *)0x00591550;
+	for (int i = 1; i < 0x51; i++) t_bcn_sel[k][i] = FIG(i)[0x09];
+}
+static void __cdecl t_bcn_mask(unsigned p) { (void)p; t_bcn_masks++; }
+TEST(controls_modern_in_multiplayer_sends_the_games_order_message)
+{
+	order_t keepOrder = o_order;
+	BOOL keepOn = g_ordOn;
+	int own = g_battleControls;
+	g_fixMopUp = g_fixGroupMove = FALSE;
+	*(int *)0x0057c8cc = BC_SIDE; ((BYTE *)0x0057bfee)[BC_SIDE * 0x160] = BC_BIT;
+	*(int *)0x0057c8fc = 0; bc_sync();
+	MP_SESSION = 1; g_rulesGet = t_rules_get; t_rulesHave = 1;
+	t_rulesV = 1u << RU_ORDERS | (bc_rule_want(BC_HOST_MODERN) & bc_rule_can(TRUE));   // the host locked Modern
+	g_battleControls = BC_CLASSIC; g_bcSet = FALSE; g_bcOk = TRUE;                     // (your own: Classic)
+	*(int *)0x0057c8fc = 2; *(BYTE *)0x004eac50 = 41; *(int *)0x0052af94 = 3;
+	bc_sync();
+	CHECK(bc_modern());
+	t_bc_army();
+	o_order = t_order_stub; g_ordOn = TRUE; ord_reset();
+	g_ordNetSend = t_bcn_send; g_ordMask = t_bcn_mask; gp_mask = t_bcn_mask;
+	mp_order_clear(); g_mpOrderSend = ord_mp_send;
+	t_bcn_calls = t_bcn_masks = 0;
+	((short *)0x00553100)[BC_SIDE] = 0;
+	*(int *)0x0053f238 = 0; *(int *)0x00553c6c = 0; *(int *)0x0057a0cc = 0;
+
+	// a box round a man of each group, let go (in multiplayer the game passes 0 then too: screen 41 again)
+	t_bc_boxFigs[1] = t_bc_boxFigs[4] = 1;
+	*(BYTE *)0x004eac50 = 42;
+	h_bc_box(BC_SIDE, 0, 0, 0, 0, 0, 300, 300);   // held: live, nothing more
+	CHECK_EQ(t_bcn_masks, 0);
+	*(BYTE *)0x004eac50 = 41;
+	h_bc_box(BC_SIDE, 0, 0, 0, 0, 0, 300, 300);   // let go
+	for (int i = 1; i <= 5; i++) CHECK(t_bc_sel(i));   // whole groups
+	CHECK_EQ(t_bc_selects, 0);                    // no regroup on this PC
+	CHECK(t_bcn_masks >= 1);                      // the player's mask from the figures
+
+	// right click on the ground: nothing carried out here, one message per group, one a frame
+	*(int *)0x005651d0 = 1; *(BYTE *)0x004e6900 = 1;
+	*(int *)0x00553f88 = 40; *(int *)0x00553f94 = 40; *(int *)0x005533b8 = 0;
+	CHECK_EQ(h_right_click(), 1);
+	CHECK_EQ(t_bc_orders, 0); CHECK_EQ(t_bcn_calls, 0); CHECK_EQ(mp_order_pending(), 2);
+	for (int i = 1; i <= 5; i++) CHECK(t_bc_sel(i));   // still selected
+	mp_order_frame();
+	REQUIRE(t_bcn_calls == 1);
+	CHECK_EQ(t_bcn_x[0], 36); CHECK_EQ(t_bcn_y[0], 40); CHECK_EQ(t_bcn_f[0], 0); CHECK_EQ(t_bcn_num[0], 1);
+	for (int i = 1; i <= 3; i++) CHECK_EQ(t_bcn_sel[0][i], BC_SIDE);   // the message: group 5's men only
+	CHECK_EQ(t_bcn_sel[0][4], 0); CHECK_EQ(t_bcn_sel[0][5], 0);
+	for (int i = 1; i <= 5; i++) CHECK(t_bc_sel(i));   // your selection put back
+	mp_order_frame();
+	REQUIRE(t_bcn_calls == 2);
+	CHECK_EQ(t_bcn_x[1], 45); CHECK_EQ(t_bcn_num[1], 2);
+	CHECK_EQ(t_bcn_sel[1][1], 0); CHECK_EQ(t_bcn_sel[1][4], BC_SIDE);
+	CHECK_EQ(*(int *)0x00553f14, 40);             // the game's mark where it goes, as before the sends
+
+	// on an enemy: the target goes in the message
+	*(int *)0x005533b8 = 6; *(int *)0x00553f88 = 40; *(int *)0x00553f94 = 30;
+	h_right_click(); mp_order_frame(); mp_order_frame();
+	REQUIRE(t_bcn_calls == 4);
+	CHECK_EQ(t_bcn_t[2], 6); CHECK_EQ(t_bcn_t[3], 6); CHECK_EQ(t_bcn_x[2], 40); CHECK_EQ(t_bcn_y[3], 30);
+	CHECK_EQ(*(int *)0x005533b8, 6);              // (put back)
+
+	// paused: they wait, however long, then go
+	*(int *)0x005533b8 = 0; *(int *)0x00553f88 = 20; *(int *)0x00553f94 = 20;
+	*(int *)0x0053f238 = 1;
+	h_right_click();
+	for (int f = 0; f < MP_ORDER_TRIES + 10; f++) mp_order_frame();
+	CHECK_EQ(t_bcn_calls, 4); CHECK_EQ(mp_order_pending(), 2);
+	*(int *)0x0053f238 = 0;
+	mp_order_frame(); mp_order_frame();
+	CHECK_EQ(t_bcn_calls, 6);
+
+	// the letters: the new orders as messages too, nothing carried out here
+	CHECK(bc_char('h'));
+	CHECK(!g_ord[5].hold);
+	mp_order_frame(); mp_order_frame();
+	REQUIRE(t_bcn_calls == 8);
+	CHECK_EQ(t_bcn_f[6], ORD_HOLD); CHECK_EQ(t_bcn_f[7], ORD_HOLD);
+	CHECK(bc_char('l'));                          // L: the game's own line, formation 1
+	mp_order_frame(); mp_order_frame();
+	CHECK_EQ(t_bcn_calls, 10); CHECK_EQ(t_bcn_f[0], 1); CHECK_EQ(t_bcn_f[1], 1);
+	t_rulesV &= ~(1u << RU_ORDERS);               // not every PC runs this DLL: no new orders, the game's still go
+	CHECK(bc_char('s'));
+	CHECK_EQ(mp_order_pending(), 0);
+	CHECK(bc_char('c'));
+	CHECK_EQ(mp_order_pending(), 2);
+	mp_order_clear();
+	t_rulesV |= 1u << RU_ORDERS;
+
+	// the order message carried out: the game's own select for the sender on every PC, never Modern's
+	t_bc_selects = 0;
+	h_select(BC_SIDE);
+	CHECK_EQ(t_bc_selects, 1);
+
+	// Esc deselects, and the mask follows
+	int masks = t_bcn_masks;
+	CHECK(bc_key(VK_ESCAPE, FALSE));
+	CHECK(!t_bc_sel(1)); CHECK(t_bcn_masks > masks);
+
+	*(int *)0x0057c8fc = 0; bc_sync();
+	MP_SESSION = 0; g_rulesGet = NULL; g_battleControls = own;
+	g_ordNetSend = (ord_net_t)0x0043eda0; g_ordMask = (ord_mask_t)0x00479276; gp_mask = (void *)0x00479276;
+	ord_reset();
+	o_order = keepOrder; g_ordOn = keepOn;
+	t_bc_end();
+}
+
 TEST(controls_modern_double_click_selects_that_kind_on_the_screen)
 {
 	t_bc_battle(TRUE);

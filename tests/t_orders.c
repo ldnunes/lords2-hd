@@ -300,10 +300,13 @@ TEST(orders_send_single_player_and_multiplayer)
 	g_ordOn = FALSE; CHECK(!order_stop(3)); g_ordOn = TRUE;
 	ord_reset();
 	g_ordNetSend = t_net_stub; g_ordMask = t_mask_stub; t_netCalls = 0;
+	mp_order_clear(); g_mpOrderSend = ord_mp_send;
 	MP_SESSION = 1; *(int *)0x0057c8cc = 1;
 	g_rulesGet = NULL;
-	CHECK(!order_hold(3)); CHECK_EQ(t_netCalls, 0);            // not every PC runs this DLL: not sent
-	CHECK(order_send(3, 25, 25, 0)); CHECK_EQ(t_netCalls, 1);  // (a plain move is the game's own: always)
+	CHECK(!order_hold(3)); CHECK_EQ(mp_order_pending(), 0);    // not every PC runs this DLL: not sent
+	CHECK(order_send(3, 25, 25, 0));                             // (a plain move is the game's own: always)
+	CHECK_EQ(t_netCalls, 0); CHECK_EQ(mp_order_pending(), 1);   // to the pacer, sent the next frame
+	CHECK_EQ(mp_order_drain(g_mpOrderSend), 1); CHECK_EQ(t_netCalls, 1);
 	g_rulesGet = t_rules_get; t_rulesHave = 1; t_rulesV = 1u << RU_ORDERS;
 	FIG(5)[0x09] = 1;                                            // your selection: group 4
 	FIG(2)[0x31] = ST_DYING;                                     // (a dying unit is still in the group: selected too,
@@ -311,6 +314,11 @@ TEST(orders_send_single_player_and_multiplayer)
 	short n0 = ((short *)0x00553100)[1];
 	*(int *)0x00553f14 = 77;
 	CHECK(order_attack_move(3, 40, 50));
+	CHECK_EQ(((short *)0x00553100)[1], n0);                      // (the number is counted when it goes out)
+	*(unsigned *)0x0053f238 = 1;                                 // paused: the sender doesn't take it
+	CHECK_EQ(mp_order_drain(g_mpOrderSend), 0); CHECK_EQ(t_netCalls, 1); CHECK_EQ(mp_order_pending(), 1);
+	*(unsigned *)0x0053f238 = 0;
+	CHECK_EQ(mp_order_drain(g_mpOrderSend), 1);
 	CHECK_EQ(t_netCalls, 2); CHECK_EQ(t_netType, 0x43); CHECK_EQ(t_netVerb, ORD_ATTACK); CHECK_EQ(t_netX, 40);
 	CHECK_EQ(t_netSel[1], 1); CHECK_EQ(t_netSel[2], 1); CHECK_EQ(t_netSel[5], 0);   // sent as group 3's units
 	CHECK_EQ(FIG(5)[0x09], 1); CHECK_EQ(FIG(1)[0x09], 0);       // your selection back
@@ -318,6 +326,17 @@ TEST(orders_send_single_player_and_multiplayer)
 	CHECK_EQ(((short *)0x00553100)[1], n0 + 1);                  // one order number
 	CHECK(!ord_has(&g_ord[3]));                                  // carried out when the message comes back, not here
 	CHECK(t_maskCalls >= 1);
+	// hold fire is a setting: a move given after it doesn't take its place, and queued waypoints go behind
+	CHECK(order_hold_fire(3, TRUE)); CHECK(order_send(3, 30, 30, 0)); CHECK(order_queue_add(3, 35, 35));
+	CHECK_EQ(mp_order_pending(), 3);
+	CHECK(order_send(3, 31, 31, 0));                             // a new move: the waiting move and waypoint go
+	CHECK_EQ(mp_order_pending(), 2);
+	mp_order_drain(g_mpOrderSend); CHECK_EQ(t_netVerb, ORD_HOLDFIRE | 1);
+	mp_order_drain(g_mpOrderSend); CHECK_EQ(t_netVerb, 0); CHECK_EQ(t_netX, 31);
+	// a group that is gone: nothing goes out, the order is used up
+	int calls = t_netCalls;
+	CHECK(order_send(9, 10, 10, 0)); CHECK_EQ(mp_order_drain(g_mpOrderSend), 1); CHECK_EQ(t_netCalls, calls);
+	mp_order_clear();
 	MP_SESSION = 0; g_rulesGet = NULL; g_ordNetSend = (ord_net_t)0x0043eda0; g_ordMask = (ord_mask_t)0x00479276;
 }
 

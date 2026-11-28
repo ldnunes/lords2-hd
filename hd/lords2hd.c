@@ -11413,7 +11413,7 @@ _Static_assert(RU_COUNT <= 16, "the campaign fixes reach the battle controls' ru
 #define RU_FIX_MASK ((1u << RU_COUNT) - 1)
 static int g_battleControls = BC_CLASSIC;        // [Game] BattleControls
 static int g_hostBattleControls = BC_HOST_ANY;   // [Game] HostBattleControls
-static BOOL g_bcModernCan = FALSE;  // this ddraw can play Modern in multiplayer: not yet (Modern's orders go to this PC only, not out as the game's order 0x43), so every multiplayer battle is Classic
+static BOOL g_bcModernCan;   // this ddraw can play Modern's orders in multiplayer: its hooks went in (g_bcOk, set at start-up)
 static const char *const kBcName[] = { "Classic", "Modern" };
 static const char *const kBcHostName[] = { "Any", "Classic", "Modern" };
 // "Modern" (any case) or "1" (the first Modern slice's ini) is Modern; anything else, or nothing, Classic
@@ -11456,7 +11456,7 @@ static void bc_describe(char *s, size_t n, BOOL known, DWORD rules, int own)
 	else if (modern && lock) snprintf(s, n, "Modern for everyone (locked by the host; your own setting: %s)", kBcName[own]);
 	else if (lock) snprintf(s, n, "Classic for everyone (locked by the host; your own setting: %s)", kBcName[own]);
 	else if (modern) snprintf(s, n, "each player's own (you: %s)", kBcName[you]);
-	else snprintf(s, n, "Classic for everyone (not every player can play Modern: this version plays it in single player only, or another version of the patch or none)");
+	else snprintf(s, n, "Classic for everyone (not every player can play Modern: another version of the patch or none)");
 }
 
 // Multiplayer order pacer, for Modern battle controls. In multiplayer the game's order (network command 0x43,
@@ -11466,14 +11466,17 @@ static void bc_describe(char *s, size_t n, BOOL known, DWORD rules, int own)
 // thread) hands at most one to the sender Modern sets (g_mpOrderSend). A plain order for a group replaces whatever
 // that group still has waiting (in its place in the queue: the newest order counts, and it isn't sent late); an
 // append order (Shift, a queued waypoint) goes to the back. The sender returns FALSE when the game won't take the
-// order now (paused): it is kept and tried again the next frame, up to MP_ORDER_TRIES frames. Battle start and
-// end empty the queue. The game thread only: no lock.
-typedef struct { int group, x, y, target, wood, facing; BOOL append; int tries; } mp_order;
+// order now: it is kept and tried again the next frame, up to MP_ORDER_TRIES frames. While the battle is paused
+// nothing goes out and nothing counts as a try: the orders wait for the game to run again (the game takes no order
+// while paused). A keep order (hold fire, skirmish: a setting, not a move) goes to the back and no later order takes
+// its place. Battle start and end empty the queue. The game thread only: no lock.
+typedef struct { int group, x, y, target, wood, facing; BOOL append, keep; int tries; } mp_order;
 typedef BOOL (*mp_order_send_fn)(const mp_order *);
 #define MP_ORDER_MAX 128
 #define MP_ORDER_TRIES 300
 static struct { mp_order q[MP_ORDER_MAX]; int n; int dropped; } g_mpo;
-static mp_order_send_fn g_mpOrderSend;   // set by the Modern code; NULL: nothing is sent (nothing is queued either)
+static BOOL ord_mp_send(const mp_order *o);   // (below: the game's order 0x43 for one group)
+static mp_order_send_fn g_mpOrderSend = ord_mp_send;   // NULL: nothing is sent (the tests put stand-ins here)
 static void mp_order_clear(void) { g_mpo.n = 0; }
 __attribute__((unused)) static int mp_order_pending(void) { return g_mpo.n; }
 // FALSE: the queue is full (the order is not taken)
@@ -11481,11 +11484,11 @@ __attribute__((unused)) static BOOL mp_order_enqueue(const mp_order *o)   // (ca
 {
 	mp_order e = *o;
 	e.tries = 0;
-	if (!e.append)
-		for (int i = 0; i < g_mpo.n; i++) if (g_mpo.q[i].group == e.group) {
-			g_mpo.q[i] = e;   // in its place; the group's later waiting orders go
+	if (!e.append && !e.keep)
+		for (int i = 0; i < g_mpo.n; i++) if (g_mpo.q[i].group == e.group && !g_mpo.q[i].keep) {
+			g_mpo.q[i] = e;   // in its place; the group's later waiting orders go (not its settings)
 			int k = i + 1;
-			for (int j = i + 1; j < g_mpo.n; j++) if (g_mpo.q[j].group != e.group) g_mpo.q[k++] = g_mpo.q[j];
+			for (int j = i + 1; j < g_mpo.n; j++) if (g_mpo.q[j].group != e.group || g_mpo.q[j].keep) g_mpo.q[k++] = g_mpo.q[j];
 			g_mpo.n = k;
 			return TRUE;
 		}
@@ -11508,6 +11511,7 @@ static void mp_order_frame(void)
 {
 	if (!g_mpo.n) return;
 	if (*(int *)0x0057c8fc != 2) { mp_order_clear(); return; }   // the battle is over: its orders go with it
+	if (*(unsigned *)0x0053f238) return;   // paused: they wait
 	int dropped = g_mpo.dropped, group = g_mpo.q[0].group;
 	mp_order_drain(g_mpOrderSend);
 	if (g_mpo.dropped != dropped) logf_("multiplayer orders: an order for group %d not taken in %d frames, dropped", group, MP_ORDER_TRIES);
@@ -13936,12 +13940,14 @@ static void __cdecl h_order(int g, int x, int y, int target, int fire, int forma
 }
 
 // ---- Modern battle controls ([Game] BattleControls=Modern; Classic, the game's own, the default) -------------
-// Single player only. Left selects, right commands: a click on your unit selects its whole group, a box every
+// In multiplayer as the host's rules say (bc_scheme): there every order goes out as the game's order message 0x43, one
+// group's at a time (bc_send, the pacer), and a selection stays on this PC (bc_select_done). Left selects, right commands: a click on your unit selects its whole group, a box every
 // group with a man inside it, Shift adds them (or takes them away, when all of them were selected already); a
 // right click on the ground moves each selected group, keeping their places to each other, on an enemy attacks
 // it; Esc (when something is selected) or a left click on the ground deselects. 1-9: the game's nine stored
 // selections, Ctrl+N stores (the game's own), Shift+N adds to one, N selects it, N twice also centres on it.
-// Orders are the game's own (FUN_00479e90), one per group, and also while the battle is paused. The game makes a
+// Orders are the game's own (FUN_00479e90), one per group, and also while the battle is paused (in multiplayer they
+// wait until it runs again). The game makes a
 // selection that isn't one whole group into a new group (FUN_00478987): in Modern it never sees one, so groups
 // stay as they are. Taken as a battle starts (bc_sync, bc_scheme). The hooks always go in; in a Classic battle each
 // only runs the game's own.
@@ -13999,6 +14005,8 @@ static void (__cdecl *gp_order)(int, int, int, int, int, int) = (void *)0x00479e
 static void (__cdecl *gp_select)(unsigned) = (void *)0x00478987;
 static void (__cdecl *gp_sound)(int) = (void *)0x00499cb1;
 static void (__cdecl *gp_recall)(int);   // NULL: FUN_0043c910 through its camera hook (h_group_key)
+static void (__cdecl *gp_mask)(unsigned) = (void *)0x00479276;   // FUN_00479276(player): the selection mask from the figures
+#define BC_MP (*(int *)0x00553030 != 0)
 
 // [Game] BattleControls: "Modern" (any case) or 1 is Modern; anything else, or nothing, Classic
 static BOOL bc_ini_modern(const char *s)
@@ -14006,9 +14014,10 @@ static BOOL bc_ini_modern(const char *s)
 	while (*s == ' ' || *s == '\t') s++;
 	return !_strnicmp(s, "Modern", 6) || (s[0] == '1' && (!s[1] || s[1] == ' ' || s[1] == '\t'));
 }
-// The one decision, taken as a battle starts (bc_sync): Modern when it is chosen and its hooks went in, in single
-// player only. (The multiplayer host lock, battle_controls_effective() == BC_MODERN with g_bcOk, takes its place.)
-static BOOL bc_scheme(void) { return g_bcSet && g_bcOk && !*(int *)0x00553030; }
+// The one decision, taken as a battle starts (bc_sync): Modern when its hooks went in and, in single player, it is
+// chosen; in multiplayer, when the host's rules say this player plays it (battle_controls_effective: every PC can
+// play it, and the host locked Modern or let each player choose).
+static BOOL bc_scheme(void) { return g_bcOk && (BC_MP ? battle_controls_effective() == BC_MODERN : g_bcSet); }
 static void bc_sync(void)
 {
 	BOOL now = IN_BATTLE_NOW();
@@ -14016,7 +14025,8 @@ static void bc_sync(void)
 		g_bcModern = bc_scheme();
 		g_bcLastKey = 0;
 		g_bcArmed = FALSE;
-		if (g_bcSet || g_bcModern) logf_("battle controls this battle: %s", g_bcModern ? "Modern" : !g_bcOk ? "Classic (Modern's hooks failed)" : "Classic (multiplayer)");
+		if (g_bcSet || g_bcModern) logf_("battle controls this battle: %s%s", g_bcModern ? "Modern" : !g_bcOk ? "Classic (Modern's hooks failed)" : "Classic",
+			BC_MP ? " (multiplayer: the host's rules)" : "");
 	}
 	if (now != g_bcInBattle && (g_bcSet || g_bcModern)) InterlockedExchange(&g_wasd, 0);   // (a scroll key held across: its key-up isn't one there)
 	g_bcInBattle = now;
@@ -14084,6 +14094,17 @@ static void bc_counts(void)
 	*(int *)0x00553ef0 = c7; *(int *)0x005533c0 = c8; *(int *)0x00569504 = c9;
 	*(int *)0x0053e8bc = c10; *(int *)0x00568968 = ground; *(int *)0x00565404 = other;
 }
+// A Modern selection is made: in single player the game's own end of one (FUN_00478987, through h_select: whole
+// groups). In multiplayer only this PC's view of it, as the game's own box and recall keys do there (FUN_0043c247 with
+// final 0, FUN_0043c910): the side panel's counts and the player's mask from the figures, which an order's message
+// carries and which the game puts back on the figures after carrying out any order (FUN_00448137). The regroup and
+// its re-form timer are game state: in multiplayer only an order does them, on every PC at the same step.
+static void bc_select_done(unsigned player)
+{
+	if (!BC_MP) { gp_select(player); return; }
+	bc_counts();
+	gp_mask(player);
+}
 // Shift: the box's groups added to those selected before, or taken away when every one of them was selected.
 static void bc_combine(const BYTE prev[0x51], const BYTE box[0x51], BOOL shift, BYTE out[0x51])
 {
@@ -14105,6 +14126,7 @@ static void bc_deselect(void)
 	static const BYTE none[0x51];
 	bc_apply(none, TRUE);
 	bc_counts();
+	if (BC_MP) gp_mask((unsigned)BC_PLAYER);   // (see bc_select_done)
 	bc_log("deselect");
 }
 // A button went down: the left: what is selected (Shift adds to it); the right: the cell, where a drag starts
@@ -14336,10 +14358,18 @@ static void bc_marks_paint(void)
 }
 // Every Modern order goes out here, one group's: with that group the only one selected while it gets it, the
 // player's order number counted, Mop-Up ended as for your own orders (h_order), then the game's order; what is
-// selected after it (an attack can split a group) is added to after. (In multiplayer the game's sender stalls ~60 ms
-// an order: there this is the one place to hand them to the pacer, mp_order_enqueue, one group a frame.)
+// selected after it (an attack can split a group) is added to after. In multiplayer the order goes to the pacer
+// (mp_order_enqueue, one group a frame), which sends it as the game's order message 0x43 (ord_mp_send): every PC,
+// this one too, carries it out at the same step. Mop-Up there is the game's own (the fixes are single player only).
 static void bc_send(int g, int x, int y, int target, int fire, int formation, BYTE after[0x51])
 {
+	if (BC_MP) {
+		mp_order o = { 0 };
+		o.group = g; o.x = x; o.y = y; o.target = target; o.wood = fire; o.facing = formation;
+		if (!mp_order_enqueue(&o)) logf_("multiplayer orders: the queue is full, an order for group %d not sent", g);
+		after[g] = 1;   // (the selection stays: the group changes, if at all, when the order is carried out)
+		return;
+	}
 	BYTE one[0x51] = { 0 }, now[0x51];
 	one[g] = 1;
 	bc_apply(one, FALSE);
@@ -14399,7 +14429,7 @@ static void bc_command(void)
 	}
 	if (!target && (attack || queue)) { battle_note(queue ? "Waypoint" : "Attack-move"); return; }   // (the selection stays as it was)
 	bc_apply(after, FALSE);
-	gp_select((unsigned)me);
+	bc_select_done((unsigned)me);
 }
 // Modern's letter keys (bc_letter), for every selected group. L / C (and V) are the game's H / V (FUN_0043c77a: its one
 // group re-forms where it stands, in a row or a column), each group where it stands; S, H, F, K are B2's orders; A waits
@@ -14441,7 +14471,7 @@ static BOOL bc_char(WPARAM ch)
 		bc_send(g, x, y, BC_TARGET, BC_FIRE, form, after);
 	}
 	bc_apply(after, FALSE);
-	gp_select((unsigned)BC_PLAYER);
+	bc_select_done((unsigned)BC_PLAYER);
 	return TRUE;
 }
 // Stored selections: N selects the groups of the men stored (without moving the view), Shift+N adds the
@@ -14454,7 +14484,7 @@ static void bc_recall(int k)
 	for (int i = 1; i < 0x51; i++)
 		if (bc_own(i) && bc_group_of(i) && (s[(i - 1) >> 3] >> ((i - 1) & 7) & 1)) sel[bc_group_of(i)] = 1;
 	bc_apply(sel, TRUE);
-	gp_select((unsigned)BC_PLAYER);
+	bc_select_done((unsigned)BC_PLAYER);
 	bc_log("recall");
 }
 static void bc_store_add(int k)
@@ -14480,7 +14510,7 @@ static void bc_select_all(void)
 	BYTE sel[0x51] = { 0 };
 	for (int i = 1; i < 0x51; i++) if (bc_own(i) && bc_group_of(i) && FIG(i)[0x31] != 2) sel[bc_group_of(i)] = 1;
 	bc_apply(sel, TRUE);
-	gp_select((unsigned)BC_PLAYER);
+	bc_select_done((unsigned)BC_PLAYER);
 	bc_log("the whole army");
 }
 // Esc, F2 and 1-9 in a Modern battle; TRUE: taken (the game doesn't get it).
@@ -14509,12 +14539,15 @@ static BOOL bc_key(WPARAM vk, BOOL repeat)
 	return TRUE;
 }
 // FUN_0043c247(player, final, view col, row, x0, y0, x1, y1): the game's box selection (also a click: a box of
-// 16 pixels round it), live while the button is held (final 0) and when let go (1: then its regroup).
+// 16 pixels round it), live while the button is held (final 0) and when let go (1: then its regroup). In multiplayer
+// the game passes 0 when let go too (no regroup there): that call comes right after it marks the release (0x004eac50
+// ')'; '*' while the button is held).
 typedef void (__cdecl *bc_box_t)(unsigned, int, int, int, int, int, int, int);
 static bc_box_t o_bc_box;
 static void __cdecl h_bc_box(unsigned player, int final, int vc, int vr, int x0, int y0, int x1, int y1)
 {
 	if (!bc_modern() || player != (unsigned)BC_PLAYER) { o_bc_box(player, final, vc, vr, x0, y0, x1, y1); return; }
+	if (BC_MP && *(BYTE *)0x004eac50 == ')') final = 1;
 	if (g_bcArmed || GetTickCount() - g_bcArmUsedT < 400) {   // A, then a left click: the attack-move (the selection stays)
 		if (final && g_bcArmed && abs(x1 - x0) < 0x19 + 16 && abs(y1 - y0) < 0x19 + 16 && BC_ON_FIELD) { bc_command(); g_bcArmUsedT = GetTickCount(); }
 		else if (final) g_bcArmed = FALSE;   // (a box instead: no attack-move)
@@ -14545,7 +14578,7 @@ static void __cdecl h_bc_box(unsigned player, int final, int vc, int vr, int x0,
 	}
 	bc_combine(g_bcPrev, box, bc_shift(), out);
 	bc_apply(out, FALSE);
-	if (final) { gp_select(player); bc_log(dbl ? "double click, that kind on the screen" : "selection"); }
+	if (final) { bc_select_done(player); bc_log(dbl ? "double click, that kind on the screen" : "selection"); }
 }
 // FUN_0043c57d: a left click on the ground with something selected is the Classic move order; in Modern it deselects.
 typedef int (__cdecl *bc_int_t)(void);
@@ -14568,6 +14601,26 @@ static int __cdecl h_right_click(void)
 	if (*(BYTE *)0x004e6900 && BC_ON_FIELD) { bc_command(); g_bcDrag = FALSE; return 1; }
 	if (*(BYTE *)0x004e6900) g_bcDrag = FALSE;
 	BOOL left = *(BYTE *)0x004e6900 == 0 && *(BYTE *)0x004eafb4;
+	if (left && BC_MP) {   // multiplayer: the game sends one man off as its message 0x42, and every PC would then make
+		// the rest of the selection a new group (FUN_00444e3f, action 0x21): the man found as it finds him, his group
+		// off on this PC only
+		int n = BC_SEL_N, base = n < 0xd ? 0 : n < 0x13 ? 0xc : 0x1e, k = 0, mx = *(int *)0x004e65fc, my = *(int *)0x004e65f4;
+		*(int *)0x00553220 = base;
+		for (int i = 1; i < 0x51 && k <= 0x31; i++) {
+			if (!FIG(i)[0x2c] || FIG(i)[0x09] != (BYTE)BC_PLAYER) continue;
+			const int *rc = (const int *)(0x004d31f4 + (base + k++) * 0x1c);
+			if (mx < rc[0] || mx >= rc[0] + rc[2] || my < rc[1] || my >= rc[1] + rc[3]) continue;
+			*(int *)0x0056d5d0 = i;
+			BYTE sel[0x51];
+			bc_groups(sel);
+			if (bc_group_of(i)) sel[bc_group_of(i)] = 0;
+			bc_apply(sel, FALSE);
+			bc_select_done((unsigned)BC_PLAYER);
+			bc_log("panel: group off");
+			return 1;
+		}
+		return 0;
+	}
 	int r = o_right_click();
 	int f = *(int *)0x0056d5d0;
 	if (r && left && f > 0 && f < 0x51 && bc_group_of(f)) {
@@ -14575,7 +14628,7 @@ static int __cdecl h_right_click(void)
 		bc_groups(sel);
 		sel[bc_group_of(f)] = 0;
 		bc_apply(sel, FALSE);
-		gp_select((unsigned)BC_PLAYER);
+		bc_select_done((unsigned)BC_PLAYER);
 		bc_log("panel: group off");
 	}
 	return r;
@@ -14592,7 +14645,9 @@ static void __cdecl h_select(unsigned player)
 {
 	static short before[81], timer[0x51];
 	static BYTE hunt[81];
-	if (bc_modern() && player == (unsigned)BC_PLAYER) {   // Modern: whole groups; the game's own only for one of them
+	// Modern: whole groups; the game's own only for one of them. (Not in multiplayer: there only an order message
+	// calls this, on every PC for the sender, so every PC must do the game's own; bc_select_done never does.)
+	if (bc_modern() && !BC_MP && player == (unsigned)BC_PLAYER) {
 		BYTE sel[0x51];
 		int n = bc_groups(sel);
 		bc_apply(sel, FALSE);
@@ -16516,13 +16571,14 @@ static void ord_step(void)
 // ---- for B1 (Modern controls) and the tests: the orders, sent the way the game sends yours ----
 // order_send(g, x, y, verb): verb is one of the ORD_* bytes, or 0-2 for a plain move (a click, H, V).
 //   Single player: carried out at once (also while paused).
-//   Multiplayer: as command 0x43, once (our dplayx is TCP: the game's three sends with Sleep(30) aren't needed), so
-//   every PC carries it out at the same step, the sender too (the message's journal entry, action 0x22). The message
-//   carries the player's selection, not a group: for the time of the send the selection is made exactly group g's
-//   units (a selection of one whole group keeps that group, FUN_00478987), then put back. An order of ours is sent
-//   only when every PC in the game runs this same ddraw.dll (RU_ORDERS, the host's rules check of the DLLs' CRCs):
-//   a PC with an older patch would take the byte for a formation. FALSE when not sent.
-// Not tested in a real multiplayer game yet (M7).
+//   Multiplayer: handed to the order pacer (mp_order_enqueue: after Modern's own orders given before it, one group a
+//   frame), which sends it as command 0x43 (ord_mp_send). An order of ours is sent only when every PC in the game
+//   runs this same ddraw.dll (RU_ORDERS, the host's rules check of the DLLs' CRCs): a PC with an older patch would take
+//   the byte for a formation. FALSE when not taken.
+// ord_net_order: command 0x43, once (our dplayx is TCP: the game's three sends with Sleep(30) aren't needed), so every
+//   PC carries it out at the same step, the sender too (the message's journal entry, action 0x22, FUN_00448137). The
+//   message carries the player's selection, not a group: for the time of the send the selection is made exactly group
+//   g's units (a selection of one whole group keeps that group, FUN_00478987), then put back.
 typedef void (__cdecl *ord_net_t)(int, int);
 typedef void (__cdecl *ord_mask_t)(unsigned);
 static ord_net_t g_ordNetSend = (ord_net_t)0x0043eda0;    // FUN_0043eda0(type, to): the game's message sender
@@ -16538,28 +16594,46 @@ static BOOL order_send(int g, int x, int y, int verb)
 		return TRUE;
 	}
 	if (verb >= ORD_FIRST && !rule_on(RU_ORDERS, FALSE)) return FALSE;
+	mp_order o = { 0 };
+	o.group = g; o.x = x; o.y = y; o.facing = verb;
+	o.append = verb == ORD_QUEUE || verb == ORD_QATTACK;
+	o.keep = (verb & ~1) == ORD_SKIRMISH || (verb & ~1) == ORD_HOLDFIRE;
+	return mp_order_enqueue(&o);
+}
+static BOOL ord_net_order(int g, int x, int y, int target, int fire, int facing)
+{
 	unsigned player = *(unsigned *)0x0057c8cc;
-	if (player > 255) return FALSE;
+	if (player > 255 || g < 1 || g > 0x50) return FALSE;
 	BYTE keep[0x51];
+	int men = 0;
 	for (int i = 1; i < 0x51; i++) {
 		BYTE *f = FIG(i);
 		keep[i] = f[0x09];
-		if (f[0x2c] && FIG_S(i, 0x178) == g) f[0x09] = (BYTE)player;   // (its dying units too: the whole group, kept)
+		if (f[0x2c] && FIG_S(i, 0x178) == g) f[0x09] = (BYTE)player, men++;   // (its dying units too: the whole group, kept)
 		else if (f[0x09] == player) f[0x09] = 0;
 	}
-	int sx = *(int *)0x00553f14, sy = *(int *)0x00553f18, st = *(int *)0x005533b8, sf = *(int *)0x0053e874;
-	*(int *)0x00553f14 = x; *(int *)0x00553f18 = y; *(int *)0x005533b8 = 0; *(int *)0x0053e874 = 0;
-	*(int *)0x0059154c = verb;
-	short *num = (short *)0x00553100 + player;
-	(*num)++;
-	*(int *)0x00591550 = *num;
-	*(BYTE *)0x00591554 = 0;
-	g_ordNetSend(0x43, 0);
-	*(int *)0x00553f14 = sx; *(int *)0x00553f18 = sy; *(int *)0x005533b8 = st; *(int *)0x0053e874 = sf;
+	if (men) {   // (a group that is gone gets nothing: an empty selection would be an order for no group)
+		int sx = *(int *)0x00553f14, sy = *(int *)0x00553f18, st = *(int *)0x005533b8, sf = *(int *)0x0053e874;
+		*(int *)0x00553f14 = x; *(int *)0x00553f18 = y; *(int *)0x005533b8 = target; *(int *)0x0053e874 = fire;
+		*(int *)0x0059154c = facing;
+		short *num = (short *)0x00553100 + player;
+		(*num)++;
+		*(int *)0x00591550 = *num;
+		*(BYTE *)0x00591554 = 0;
+		g_ordNetSend(0x43, 0);
+		*(int *)0x00553f14 = sx; *(int *)0x00553f18 = sy; *(int *)0x005533b8 = st; *(int *)0x0053e874 = sf;
+		OLOG("order %s for g%d to %d,%d target %d facing %d sent (multiplayer, order number %d)", facing >= ORD_FIRST ? ord_name(facing) : "move",
+			g, x, y, target, facing, *num);
+	}
 	for (int i = 1; i < 0x51; i++) FIG(i)[0x09] = keep[i];
 	g_ordMask(player);   // (the selection mask as it was)
-	OLOG("order %s for g%d to %d,%d sent (multiplayer, order number %d)", ord_name(verb), g, x, y, *num);
 	return TRUE;
+}
+// The pacer's sender (g_mpOrderSend): FALSE while the battle is paused (kept for the next frame).
+static BOOL ord_mp_send(const mp_order *o)
+{
+	if (*(unsigned *)0x0053f238) return FALSE;
+	return ord_net_order(o->group, o->x, o->y, o->target, o->wood, o->facing);
 }
 ORD_API BOOL order_stop(int g) { return order_send(g, GRP_S(g, 0x1e), GRP_S(g, 0x20), ORD_STOP); }
 ORD_API BOOL order_hold(int g) { return order_send(g, GRP_S(g, 0x1e), GRP_S(g, 0x20), ORD_HOLD); }
@@ -18159,7 +18233,8 @@ static void install_game_fixes(void)
 		// (the marks: without them Modern still plays)
 		g_bcMarksOk = hook_code((BYTE *)0x004bd233, kSub0c, sizeof kSub0c, h_bc_draw, &o_bc_draw) &&
 			hook_code((BYTE *)0x004be070, kSub10, sizeof kSub10, h_bc_bar, &o_bc_bar);
-		logf_("battle controls %s%s%s", g_bcSet ? "Modern (single player battles)" : "Classic",
+		g_bcModernCan = g_bcOk;   // (multiplayer: the host's rules ask every PC whether it can)
+		logf_("battle controls %s%s%s", g_bcSet ? "Modern (in multiplayer as the host's rules say)" : "Classic",
 			g_bcOk ? "" : "; Modern's hooks failed: Classic only", g_bcOk && !g_bcMarksOk ? "; its marks' hooks failed: no marks" : "");
 	}
 	// Enemy tactics: its hooks go in whenever the battle loop's did, so the F10 choice works from the next
