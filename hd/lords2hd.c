@@ -14749,7 +14749,7 @@ static ab_fig g_abLast[81];
 static ab_card g_abPrev[AB_MAX];
 static int g_abPrevN, g_abStep, g_abCol[2] = { -1, -1 };
 static BOOL g_abOn, g_abHave, g_abReportDone, g_abReportUp, g_abEatUp;
-static DWORD g_abMs, g_abFrameT, g_abClickT;
+static DWORD g_abMs, g_abFrameT, g_abClickT;   // the battle's time; when the last step came; the last card click
 static int g_abClickGroup = -1, g_abLoggedN = -1, g_abLoggedW;
 static int ab_side_colour(int side)   // a side's colour on the battle minimap (as FUN_004bc51a; minimap_dots_paint)
 {
@@ -14810,8 +14810,11 @@ static void ab_frame(void)
 		g_abStep = step; g_abFrameT = now;
 	}
 	BOOL field = screen == 41 || screen == 42;
-	if (field && step > g_abStep) g_abMs += now - g_abFrameT;   // the battle's time: frames that ran steps
-	g_abFrameT = now; g_abStep = step;
+	if (step > g_abStep) {   // the battle's time: from step to step while they come (a pause, or a gap of 1/2 s, isn't counted)
+		if (field && now - g_abFrameT < 500) g_abMs += now - g_abFrameT;
+		g_abFrameT = now;
+	}
+	g_abStep = step;
 	if (field) {
 		ab_take(g_abLast, me);
 		ab_track_step(&g_abT, g_abLast);
@@ -15097,7 +15100,7 @@ static void ab_draw(DWORD *px, int w, int h, int s, BOOL keep)
 	if (v.report) {
 		int rows = 0;
 		for (int k = 0; k < AB_KINDS; k++) rows += v.start[0][k] || v.start[1][k];
-		int W = 440, H = 30 + 18 + 18 + 16 * rows + 22 + 20;
+		int W = 440, H = 48 + 32 + 16 * rows + 4 + 18 + 22;   // title, the heads, the rows, the line, all men, the hint
 		int x0 = (fw - W) / 2, y0 = 48 + (2 * GAME_H - 48 - H) / 2;
 		// beside the game's result scroll when the field has room for it (its right edge: FUN_00423241's 464, shifted)
 		int sx, sy, spw;
