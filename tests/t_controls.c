@@ -504,6 +504,24 @@ TEST(controls_modern_in_multiplayer_sends_the_games_order_message)
 	h_select(BC_SIDE);
 	CHECK_EQ(t_bc_selects, 1);
 
+	// the side panel's list: a left press on a man takes his whole group off, on this PC (not the game's message)
+	BYTE both[0x51] = { 0 }; both[5] = both[6] = 1;
+	bc_apply(both, TRUE);
+	*(int *)0x00553078 = 5;                       // five selected: the list's first slots
+	int *rc = (int *)(0x004d31f4 + 3 * 0x1c);     // the fourth slot: figure 4 (group 6)
+	rc[0] = 500; rc[1] = 100; rc[2] = 30; rc[3] = 20;
+	*(int *)0x004e65fc = 510; *(int *)0x004e65f4 = 105;
+	*(BYTE *)0x004e6900 = 0; *(BYTE *)0x004eafb4 = 1;
+	t_calls = 0;
+	CHECK_EQ(h_right_click(), 1);
+	CHECK_EQ(t_calls, 0);                         // the game's own (its message 0x42) not called
+	CHECK(t_bc_sel(1) && t_bc_sel(3)); CHECK(!t_bc_sel(4) && !t_bc_sel(5));
+	CHECK_EQ(*(int *)0x0056d5d0, 4);
+	*(int *)0x004e65fc = 10;                      // a press on no man's slot: nothing
+	CHECK_EQ(h_right_click(), 0);
+	CHECK(t_bc_sel(1));
+	memset(rc, 0, 16); *(BYTE *)0x004eafb4 = 0; *(int *)0x00553078 = 0;
+
 	// Esc deselects, and the mask follows
 	int masks = t_bcn_masks;
 	CHECK(bc_key(VK_ESCAPE, FALSE));

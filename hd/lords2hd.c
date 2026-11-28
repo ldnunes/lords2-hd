@@ -14440,6 +14440,8 @@ static BOOL bc_char(WPARAM ch)
 	if (!a || !bc_input() || *(int *)0x0057c8fc != 2 || *(int *)0x0057a0cc || *(int *)0x00553c6c) return FALSE;
 	BYTE sel[0x51], after[0x51] = { 0 };
 	if (!bc_groups(sel)) return a != BCA_COLUMN;
+	// multiplayer with a PC that hasn't this same DLL: no new orders (RU_ORDERS), so A, S, H, F, K do nothing
+	if (BC_MP && a != BCA_LINE && a != BCA_COLUMN && !rule_on(RU_ORDERS, FALSE)) { g_bcArmed = FALSE; return TRUE; }
 	if (a == BCA_ATTACK) { g_bcArmed = TRUE; battle_note("Attack-move: click where"); return TRUE; }
 	g_bcArmed = FALSE;
 	if (a != BCA_LINE && a != BCA_COLUMN) {
