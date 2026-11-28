@@ -107,11 +107,11 @@ TEST(armybar_digging_mixed_names_and_keys)
 	ab_card c[AB_MAX];
 	ab_take(f, 1);
 	int n = ab_cards(NULL, f, 1, c, AB_MAX);
-	REQUIRE(n == 4);
+	REQUIRE(n == 3);                                    // groups 2 and 4 share key 2: one card
 	CHECK_EQ(c[0].state, AB_DIGGING); CHECK_EQ(c[0].key, 1);
 	CHECK_EQ(c[1].mixed, 2); CHECK_EQ(c[1].kind, 3); CHECK_EQ(c[1].kind2, 2); CHECK_EQ(c[1].key, 2);
+	CHECK_EQ(c[1].groups, 2); CHECK_EQ(c[1].group, 2); CHECK_EQ(c[1].men, 92); CHECK_EQ(c[1].figs, 3); CHECK_EQ(c[1].gm[0], 0x14);
 	CHECK_EQ(c[2].mixed, 3); CHECK_EQ(c[2].key, 0);
-	CHECK_EQ(c[3].mixed, 0); CHECK_EQ(c[3].kind2, -1); CHECK_EQ(c[3].key, 2);
 	char name[40];
 	ab_card_name(&c[0], name, sizeof name); CHECK(!strcmp(name, "Peasants"));
 	ab_card_name(&c[1], name, sizeof name); CHECK(!strcmp(name, "Swords + maces"));
@@ -145,6 +145,41 @@ TEST(armybar_names_each_siege_engine)
 	ab_card_name(&c[2], name, sizeof name); CHECK(!strcmp(name, "Battering rams"));
 	ab_card_name(&c[3], name, sizeof name); CHECK(!strcmp(name, "Boiling oil"));
 	ab_card_name(&c[4], name, sizeof name); CHECK(!strcmp(name, "Swordsmen"));
+}
+
+TEST(armybar_groups_under_one_key_share_a_card)
+{
+	for (int k = 0; k < 10; k++) memset(BC_STORED(k), 0, 0x18);
+	for (int i = 1; i < 0x51; i++) FIG(i)[0x2c] = 0;
+	t_ab_fig(1, 1, 6, 1, 32, ST_IDLE); t_ab_fig(2, 1, 6, 1, 32, ST_IDLE);   // three knight groups
+	t_ab_fig(3, 1, 6, 2, 32, ST_MARCH); t_ab_fig(4, 1, 6, 3, 12, ST_IDLE);
+	t_ab_fig(5, 1, 3, 4, 30, ST_IDLE);                                     // swordsmen
+	// at the start the game stores each group under a key of its own (1-4); then Ctrl+1 with the knights selected
+	BYTE *s;
+	s = BC_STORED(0); s[0] = 0x0f; s[0x0a] = 1;          // key 1: all the knights (figures 1-4)
+	s = BC_STORED(1); s[0] = 0x04; s[0x0a] = 1;          // key 2: group 2, from the start
+	s = BC_STORED(2); s[0] = 0x08; s[0x0a] = 1;          // key 3: group 3
+	s = BC_STORED(3); s[0] = 0x10; s[0x0a] = 1;          // key 4: the swordsmen
+	FIG(3)[0x09] = 1;                                    // one of them selected
+	static ab_fig f[81];
+	ab_card c[AB_MAX];
+	ab_take(f, 1);
+	int n = ab_cards(NULL, f, 1, c, AB_MAX);
+	REQUIRE(n == 2);
+	CHECK_EQ(c[0].groups, 3); CHECK_EQ(c[0].key, 1); CHECK_EQ(c[0].group, 1); CHECK_EQ(c[0].first, 1);
+	CHECK_EQ(c[0].men, 108); CHECK_EQ(c[0].figs, 4); CHECK_EQ(c[0].kind, 6); CHECK(!c[0].mixed); CHECK(c[0].sel);
+	CHECK_EQ(c[0].gm[0], 0x0e);                          // groups 1, 2 and 3
+	CHECK_EQ(c[0].state, AB_MOVING);                     // (one of four figures marching, no one shooting)
+	CHECK_EQ(c[1].groups, 1); CHECK_EQ(c[1].key, 4); CHECK_EQ(c[1].group, 4);
+	char name[40];
+	ab_card_name(&c[0], name, sizeof name); CHECK(!strcmp(name, "Knights (3)"));
+	ab_card_name(&c[1], name, sizeof name); CHECK(!strcmp(name, "Swordsmen"));
+	BC_STORED(0)[0x0a] = 0;                              // key 1 forgotten: a card for each group again
+	ab_take(f, 1);
+	n = ab_cards(NULL, f, 1, c, AB_MAX);
+	REQUIRE(n == 4);
+	CHECK_EQ(c[0].key, 0); CHECK_EQ(c[1].key, 2); CHECK_EQ(c[2].key, 3);
+	for (int k = 0; k < 10; k++) memset(BC_STORED(k), 0, 0x18);
 }
 TEST(armybar_full_strength_keeps_the_fallen_until_the_group_is_gone)
 {

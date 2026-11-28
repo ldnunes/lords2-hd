@@ -16978,7 +16978,7 @@ static const char *const kAbEngBadge[4] = { "Ca", "To", "Ra", "Oi" };
 static const char *const kAbEngOne[4][2] = { { "catapult", "catapults" }, { "tower", "towers" }, { "ram", "rams" }, { "cauldron", "cauldrons" } };
 static BOOL ab_engine_known(int t) { return t >= 7 && t <= 10; }
 typedef struct { BYTE side, type, state, saved, ranged, reload, sel; WORD keys; short group, men, x, y; } ab_fig;   // side 0: an empty slot; keys: bit k, in stored selection k (key k + 1)
-typedef struct { short group, kind, kind2, mixed, men, full, figs, first, state, sel, key, engine; DWORD flash; } ab_card;   // kind2: the second kind (mixed), -1 none; key: 1-9, 0 none; engine: the siege engines' type (7-10), 0 none
+typedef struct { short group, kind, kind2, mixed, men, full, figs, first, state, sel, key, engine, groups; BYTE gm[11]; DWORD flash; } ab_card;   // group: its first group; kind2: the second kind (mixed), -1 none; key: 1-9, 0 none; engine: the siege engines' type (7-10), 0 none; groups: how many, gm their bits (group g: bit g)
 typedef struct {   // a battle's figures since its start: each slot's figure as it appeared, and its last group
 	BYTE was[81], seen[81], side[81], kind[81];
 	short start[81], group[81];
@@ -17057,7 +17057,8 @@ static int ab_card_state(int figs, int melee, int moving, int shooting, int digg
 	if (shooting) return AB_SHOOTING;
 	return moving ? AB_MOVING : AB_IDLE;
 }
-// One card per group of side me with a live figure, in group order. full: the men its figures had at the start
+// One card per group of side me with a live figure, in group order, or one for the groups that share a key (at the
+// first of them). full: the men its figures had at the start
 // (those fallen too); t may be NULL (full = men).
 static int ab_cards(const ab_track *t, const ab_fig *f, int me, ab_card *out, int max)
 {
@@ -17085,20 +17086,51 @@ static int ab_cards(const ab_track *t, const ab_fig *f, int me, ab_card *out, in
 	}
 	if (t) for (int i = 1; i < 0x51; i++)
 		if (t->seen[i] && t->side[i] == me && t->group[i] >= 0 && t->group[i] <= 80) full[t->group[i]] += t->start[i];
-	int n = 0;
-	for (int g = 0; g <= 80 && n < max; g++) {
+	// Each group's key: of the keys holding all its figures, the one holding the most groups (ties: the lower). The
+	// game stores each group under a key of its own at the start; after Ctrl+1 on three groups, key 1 holds all three
+	// and each still holds its own one, so 1 wins and the three share one card.
+	int cnt[9] = { 0 }, gkey[81] = { 0 }, cardOf[10];
+	for (int g = 0; g <= 80; g++) if (figs[g]) for (int k = 0; k < 9; k++) if (keys[g] >> k & 1) cnt[k]++;
+	for (int g = 0; g <= 80; g++) {
 		if (!figs[g]) continue;
-		ab_card *c = &out[n++];
-		memset(c, 0, sizeof *c);
-		c->group = (short)g; c->men = (short)men[g]; c->full = (short)max(full[g], men[g]); c->figs = (short)figs[g];
-		c->first = (short)first[g]; c->sel = sel[g] > 0;
+		int b = -1;
+		for (int k = 0; k < 9; k++) if ((keys[g] >> k & 1) && (b < 0 || cnt[k] > cnt[b])) b = k;
+		gkey[g] = b + 1;
+	}
+	for (int k = 0; k < 10; k++) cardOf[k] = -1;
+	static int cm[AB_MAX][6], ckv[AB_MAX][AB_KINDS], ceng[AB_MAX][4];   // men full figs melee moving shoot; the kinds; the engines
+	static int cx[AB_MAX][3];                                            // dig sel (spare)
+	int n = 0;
+	for (int g = 0; g <= 80; g++) {
+		if (!figs[g]) continue;
+		int k = gkey[g], ci;
+		BOOL shared = k && cnt[k - 1] > 1;
+		if (shared && cardOf[k] >= 0) ci = cardOf[k];
+		else {
+			if (n >= max) continue;
+			ci = n++;
+			memset(&out[ci], 0, sizeof out[ci]);
+			memset(cm[ci], 0, sizeof cm[ci]); memset(ckv[ci], 0, sizeof ckv[ci]); memset(ceng[ci], 0, sizeof ceng[ci]); memset(cx[ci], 0, sizeof cx[ci]);
+			out[ci].group = (short)g; out[ci].first = (short)first[g]; out[ci].key = (short)k;
+			if (shared) cardOf[k] = ci;
+		}
+		ab_card *c = &out[ci];
+		c->groups++; c->gm[g >> 3] |= (BYTE)(1 << (g & 7));
+		cm[ci][0] += men[g]; cm[ci][1] += max(full[g], men[g]); cm[ci][2] += figs[g];
+		cm[ci][3] += melee[g]; cm[ci][4] += moving[g]; cm[ci][5] += shoot[g];
+		cx[ci][0] += dig[g]; cx[ci][1] += sel[g];
+		for (int q = 0; q < AB_KINDS; q++) ckv[ci][q] += kv[g][q];
+		for (int e = 0; e < 4; e++) ceng[ci][e] += eng[g][e];
+	}
+	for (int ci = 0; ci < n; ci++) {
+		ab_card *c = &out[ci];
+		c->men = (short)cm[ci][0]; c->full = (short)cm[ci][1]; c->figs = (short)cm[ci][2]; c->sel = cx[ci][1] > 0;
 		int best = 0, second = -1, kinds = 0;
-		for (int k = 0; k < AB_KINDS; k++) { if (kv[g][k]) kinds++; if (kv[g][k] > kv[g][best]) best = k; }
-		for (int k = 0; k < AB_KINDS; k++) if (k != best && kv[g][k] && (second < 0 || kv[g][k] > kv[g][second])) second = k;
+		for (int k = 0; k < AB_KINDS; k++) { if (ckv[ci][k]) kinds++; if (ckv[ci][k] > ckv[ci][best]) best = k; }
+		for (int k = 0; k < AB_KINDS; k++) if (k != best && ckv[ci][k] && (second < 0 || ckv[ci][k] > ckv[ci][second])) second = k;
 		c->kind = (short)best; c->kind2 = (short)second; c->mixed = (short)(kinds > 1 ? kinds : 0);   // mixed: how many kinds
-		c->state = (short)ab_card_state(figs[g], melee[g], moving[g], shoot[g], dig[g]);
-		for (int k = 0; k < 9; k++) if (keys[g] >> k & 1) { c->key = (short)(k + 1); break; }
-		if (best == 7) for (int e = 0, top = 0; e < 4; e++) if (eng[g][e] > top) { top = eng[g][e]; c->engine = (short)(7 + e); }
+		c->state = (short)ab_card_state(cm[ci][2], cm[ci][3], cm[ci][4], cm[ci][5], cx[ci][0]);
+		if (best == 7) for (int e = 0, top = 0; e < 4; e++) if (ceng[ci][e] > top) { top = ceng[ci][e]; c->engine = (short)(7 + e); }
 	}
 	return n;
 }
@@ -17299,6 +17331,39 @@ static void ab_frame(void)
 	}
 	ab_publish(&v);
 }
+// The mask (0x0053e930 + player * 10) of the figures of the groups in gm (group g: bit g): FUN_00479473 for each.
+static void ab_groups_mask(const BYTE gm[11], unsigned me, BYTE out[10])
+{
+	BYTE *mask = (BYTE *)0x0053e930 + me * 10;
+	memset(out, 0, 10);
+	for (int g = 0; g <= 80; g++) {
+		if (!(gm[g >> 3] >> (g & 7) & 1)) continue;
+		((void (__cdecl *)(int, unsigned))0x00479473)(g, me);   // the group's figures as the player's mask
+		for (int b = 0; b < 10; b++) out[b] |= mask[b];
+	}
+}
+// A card's groups (gm) selected together, as ab_select does one group.
+static void ab_select_card(const BYTE gm[11], int first, BOOL jump)
+{
+	unsigned me = (unsigned)*(int *)0x0057c8cc;
+	if (!IN_BATTLE_NOW() || !me || me > 8) return;
+	BYTE m[10];
+	ab_groups_mask(gm, me, m);
+	memcpy((BYTE *)0x0053e930 + me * 10, m, 10);
+	((void (__cdecl *)(unsigned))0x0047935b)(me);           // the mask on the figures
+	if (!*(int *)0x00553030) ((void (__cdecl *)(unsigned))0x00478987)(me);
+	if (jump && first > 0 && first < 0x51 && FIG(first)[0x2c]) {
+		BATTLE_COL = FIG_S(first, 0x20) - *(BYTE *)0x0043ca29;
+		BATTLE_ROW = FIG_S(first, 0x22) - *(BYTE *)0x0043ca44;
+		g_wzJump = 0;
+		((void (__cdecl *)(void))0x0047ed34)();
+		if (g_wzJump == 1) wz_centre_on(g_wzJumpCol, g_wzJumpRow);
+		g_wzJump = -1;
+	}
+	*(int *)0x0053e9ac = jump ? 2 : 1;
+	logf_("army bar: a card of several groups selected%s", jump ? ", view moved there" : "");
+	if (g_blog) blog("army bar: a card of several groups selected%s", jump ? ", view moved there" : "");
+}
 // The selection of group g, as the stored-selection keys make it (FUN_0043c910), and with jump, the view on its
 // first figure as they put it (the centre offsets as kCentreSites set them; the wheel zoom follows as h_group_key).
 static void ab_select(int g, int first, BOOL jump)
@@ -17322,15 +17387,14 @@ static void ab_select(int g, int first, BOOL jump)
 }
 // Shift+click: group g added to (or, already selected, taken out of) the selection, so several groups go under one
 // key with the game's Ctrl+N (FUN_0043c885 stores the selection's figures).
-static void ab_select_add(int g)
+static void ab_select_add(int g, const BYTE gm[11])   // (gm: the card's groups, g its first)
 {
 	unsigned me = (unsigned)*(int *)0x0057c8cc;
 	if (!IN_BATTLE_NOW() || !me || me > 8) return;
 	BYTE *mask = (BYTE *)0x0053e930 + me * 10, was[10], grp[10];
 	((void (__cdecl *)(unsigned))0x00479276)(me);           // the mask from the figures selected now
 	memcpy(was, mask, 10);
-	((void (__cdecl *)(int, unsigned))0x00479473)(g, me);   // the group's figures
-	memcpy(grp, mask, 10);
+	ab_groups_mask(gm, me, grp);                            // the card's figures
 	BOOL in = TRUE;
 	for (int b = 0; b < 10; b++) if ((grp[b] & was[b]) != grp[b]) in = FALSE;
 	for (int b = 0; b < 10; b++) mask[b] = in ? (BYTE)(was[b] & ~grp[b]) : (BYTE)(was[b] | grp[b]);
@@ -17354,13 +17418,14 @@ static BOOL ab_mouse(UINT msg, int px, int py, int pw)
 	int k = ab_hit(pw - 2 * (GAME_W - PANEL_X), v.n, px, py);
 	if (k < 0) return FALSE;
 	DWORD now = GetTickCount();
-	if (GetKeyState(VK_SHIFT) < 0 || GetKeyState(VK_CONTROL) < 0) {   // Shift or Ctrl: add it to the selection
-		ab_select_add(v.c[k].group);
+	if (mod_down(VK_SHIFT) || mod_down(VK_CONTROL)) {   // Shift or Ctrl: add it to the selection
+		ab_select_add(v.c[k].group, v.c[k].gm);
 		g_abClickGroup = -1;
 	}
 	else {
 		BOOL dbl = v.c[k].group == g_abClickGroup && now - g_abClickT <= GetDoubleClickTime();
-		ab_select(v.c[k].group, v.c[k].first, dbl);
+		if (v.c[k].groups > 1) ab_select_card(v.c[k].gm, v.c[k].first, dbl);   // groups sharing a key: all of them
+		else ab_select(v.c[k].group, v.c[k].first, dbl);
 		g_abClickGroup = dbl ? -1 : v.c[k].group; g_abClickT = now;
 	}
 	g_abEatUp = TRUE;
@@ -17490,7 +17555,8 @@ static DWORD ab_kind_rgb(int k)
 	return k == 0 ? 0x8a7f6a : k == 1 || k == 5 ? 0x3f8a3a : k == 6 ? 0x3a5aa8 : k == 7 ? 0x7a4a8a : 0x9a6a2a;
 }
 static DWORD ab_state_rgb(int s) { return s == AB_FIGHTING ? 0xf06048 : s == AB_SHOOTING ? 0xf0d050 : s == AB_MOVING ? 0x90c8f0 : s == AB_DIGGING ? 0xd09858 : 0xa09880; }
-// A card's name: its kind; two kinds "Maces + swords" (the larger first); more "Mixed".
+// A card's name: its kind; two kinds "Maces + swords" (the larger first); more "Mixed". Groups sharing a key: one
+// kind with their number, "Knights (3)".
 static void ab_card_name(const ab_card *c, char *out, size_t n)
 {
 	if (c->mixed > 2 || (c->mixed && (c->kind2 < 0 || c->kind2 >= AB_KINDS))) snprintf(out, n, "Mixed");
@@ -17498,8 +17564,11 @@ static void ab_card_name(const ab_card *c, char *out, size_t n)
 		snprintf(out, n, "%s + %s", kAbShort[c->kind], kAbShort[c->kind2]);
 		for (char *p = strchr(out, '+') + 2; *p; p++) *p = (char)tolower((unsigned char)*p);
 	}
-	else if (c->kind == 7 && ab_engine_known(c->engine)) snprintf(out, n, "%s", kAbEngine[c->engine - 7]);
-	else snprintf(out, n, "%s", kAbKind[c->kind]);
+	else {
+		const char *k = c->kind == 7 && ab_engine_known(c->engine) ? kAbEngine[c->engine - 7] : kAbKind[c->kind];
+		if (c->groups > 1) snprintf(out, n, "%s (%d)", k, c->groups);
+		else snprintf(out, n, "%s", k);
+	}
 }
 static void ab_draw_card(const ab_cv *cv, const ab_card *c, const RECT *r, DWORD now)
 {
