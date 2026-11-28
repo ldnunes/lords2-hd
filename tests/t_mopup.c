@@ -120,17 +120,31 @@ TEST(mopup_hunter_waits_short_after_a_failed_route)
 	o_chase = t_route_fails;
 	FIG_CUR = 1;
 	g_btick = 1;
-	for (int k = 1; k <= 3; k++) {
-		FIG(1)[0x31] = ST_CHASE; FIG(1)[0x174] = 2;
-		h_chase();
-		CHECK_EQ(FIG(1)[0x31], ST_WAIT);
-		CHECK_EQ(FIG(1)[0x30], CHASE_SHORT_WAIT);   // ~16 steps, not ~400
-		CHECK_EQ(FIG(1)[0x2f], ST_CHASE);           // then back to the chase
-		CHECK_EQ(FIG(1)[0x174], 0);                 // which picks again
-		CHECK_EQ(chase_avoids(1, 2), k == 3);       // the same one failing a third time: given up on
-		g_btick += 20;
-	}
-	CHECK_EQ(t_calls, 3);
+	FIG(1)[0x31] = ST_CHASE; FIG(1)[0x174] = 2;
+	h_chase();
+	CHECK_EQ(t_calls, 1);
+	CHECK_EQ(FIG(1)[0x31], ST_WAIT);
+	CHECK_EQ(FIG(1)[0x30], CHASE_SHORT_WAIT);   // ~16 steps, not ~400
+	CHECK_EQ(FIG(1)[0x2f], ST_CHASE);           // then back to the chase
+	CHECK_EQ(FIG(1)[0x174], 0);                 // which picks again...
+	CHECK(chase_avoids(1, 2));                  // ...another one: this one is left for ~2 s
+	g_btick = 1 + CHASE_FAIL_AVOID;
+	CHECK(!chase_avoids(1, 2));
+}
+
+TEST(mopup_pick_skips_enemies_closed_in_together)
+{
+	// three enemies in a column at 20,39..41, our men on every cell round the column (the user's Squigglewood
+	// battle): each has an enemy beside it, but no way in
+	t_unit(1, 1, 10, 40, 1);
+	t_unit(2, 2, 20, 39, 2); t_unit(3, 2, 20, 40, 2); t_unit(4, 2, 20, 41, 2);
+	t_unit(5, 2, 40, 40, 5);                    // far, open
+	int i = 10;
+	for (int y = 38; y <= 42; y++) for (int x = 19; x <= 21; x++) if (x != 20 || y == 38 || y == 42) t_unit(i++, 1, x, y, 9);
+	CHECK_EQ(dm_pick(1), 5);
+	FIG(10)[0x2c] = 0; BCELL(19, 38)[5] = 0;    // a gap at a corner: in through it
+	int p = dm_pick(1);
+	CHECK(p >= 2 && p <= 4);
 }
 
 TEST(mopup_boxed_in_hunter_keeps_its_target)
