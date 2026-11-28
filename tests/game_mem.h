@@ -81,5 +81,5 @@ static void t_battle_reset(void)
 	g_aiBuilding = 0; g_inUpgrade = 0;
 	t_calls = 0; t_stub_ret = 0;
 	o_chase = t_stub_void; o_idle = t_stub_void; o_melee = t_stub_void; o_target = t_stub_int;
-	o_swapq = t_stub_int; o_mover = t_stub_int1;
+	o_swapq = t_stub_int; o_mover = t_stub_int1; o_wait = t_stub_void;
 }
