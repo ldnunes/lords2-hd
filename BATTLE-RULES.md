@@ -101,6 +101,7 @@ A charging unit picks the nearest enemy it can walk to and keeps chasing until t
 | Far targets | Knights and macemen may go round for a target. Slower units drop a target that is too far round, checked while they chase, and take a closer one within their limit; with none, they keep the nearest (built 65761eb). | Knights and macemen: a walk up to 60. Others: up to twice the straight line plus 10 |
 | Back to chasing | An idle unit of a charging group starts chasing again. | Every 16 steps |
 | Your orders | A box selection keeps the charge; your move or attack order ends it, so the group obeys. | — |
+| Archers keep shooting (MopUpArchers, off by default) | Your Mop-Up leaves your archers and crossbowmen as they were instead of sending them into melee. A chasing one stops as soon as an enemy is in range and shoots; an idle one with no enemy in range walks up until one is. Units on a wall stay put. Your units only: the computer's charges are as before. Single player only. | Range: the game's own box (range cells across and down); checked every step while chasing, every 16 steps while idle |
 
 **Decided and built (65761eb):** in the river battle all 24 of the computer's melee units went for your archers and crossbowmen behind the water, on walks of 105 to 124 cells, past your peasants. Now only knights and macemen may go round like that (up to a 60-cell walk); peasants, archers, crossbowmen, swordsmen and pikemen take an enemy within twice the straight line plus 10. Both sides, your Mop-Up units too.
 
