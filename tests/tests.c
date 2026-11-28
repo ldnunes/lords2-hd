@@ -92,6 +92,7 @@ static void t_reset(void)
 #include "t_hooks.c"
 #include "t_astar.c"
 #include "t_groupspeed.c"
+#include "t_catstop.c"     /* (after t_groupspeed.c: its stand-in mover) */
 #include "t_controls.c"
 #include "t_armybar.c"
 #include "t_battlespeed.c"

@@ -13450,9 +13450,56 @@ static BOOL cw_hold(int me)
 	return TRUE;
 }
 
+// Catapults stop near a taken firing spot ([Game] CatapultStop=1, single player only). The computer sends its
+// catapults to one spot (U. N. Owen's siege: all three to 33,63). A siege engine is 3 x 3 cells and never asks for a
+// route: when its way on is blocked the mover sidesteps it up to 135 degrees off its heading (FUN_004912ec) and
+// forgets the side it took as soon as a straight step is free again. The last catapult to come, with the spot taken
+// and foot soldiers round it, stepped back and forward between two cells every 48 steps for seconds on end. A
+// walking catapult within CS_NEAR cells of its goal, where another engine of its side stands (any of the goal's
+// 3 x 3 cells but its own) or a friend stands on one of those cells, stops where it is (its goal becomes its cell,
+// as JitterFix's rule 4 does for foot soldiers): it shoots as far from there. Rams and siege towers have to reach
+// the gate or the wall and are left alone. Reads game state only, the same on every machine.
+#define CS_NEAR 4
+static BOOL g_fixCatStop;
+static int g_bcatStops;
+static BOOL cs_standing(int i)   // a figure that has stopped: idle, fighting where it stands, shooting, arrived
+{
+	BYTE st = FIG(i)[0x31];
+	return st == 5 || st == 7 || st == 0x0b || st == 0x0c || st == 0x11 || (st == 1 && FIG(i)[0x2f] == 5);
+}
+static BOOL cs_goal_taken(int me)
+{
+	BYTE *f = FIG(me);
+	int x = FIG_S(me, 0x20), y = FIG_S(me, 0x22), gx = FIG_S(me, 0x24), gy = FIG_S(me, 0x26);
+	if ((x == gx && y == gy) || gx < 0 || gx > 79 || gy < 0 || gy > 79 || cheb(x, y, gx, gy) > CS_NEAR) return FALSE;
+	for (int i = 1; i < 0x51; i++) {   // an engine of its side standing on the spot
+		BYTE *o = FIG(i);
+		if (i == me || o[0x2c] != f[0x2c] || o[0x12] < 7 || !cs_standing(i)) continue;
+		int ox = FIG_S(i, 0x20), oy = FIG_S(i, 0x22);
+		for (int cy = gy - 1; cy <= gy + 1; cy++) for (int cx = gx - 1; cx <= gx + 1; cx++)
+			if (cheb(cx, cy, x, y) > 1 && cheb(cx, cy, ox, oy) <= 1) return TRUE;
+	}
+	for (int cy = gy - 1; cy <= gy + 1; cy++) for (int cx = gx - 1; cx <= gx + 1; cx++) {   // a friend standing there
+		if (cx < 0 || cx > 79 || cy < 0 || cy > 79 || cheb(cx, cy, x, y) <= 1) continue;   // (its own cells)
+		int occ = BCELL(cx, cy)[5];
+		if (occ > 0 && occ < 0x51 && occ != me && FIG(occ)[0x2c] == f[0x2c] && cs_standing(occ)) return TRUE;
+	}
+	return FALSE;
+}
+static void cs_check(int me, int p1)
+{
+	BYTE *f = FIG(me);
+	if (!fix_on(g_fixCatStop) || p1 != 0 || !f[0x2c] || f[0x12] != 7 || f[0x31] != 10 || !cs_goal_taken(me)) return;
+	if (g_blog && g_battleLog >= 1) blog("arrive catapult fig %d at %d,%d: its spot %d,%d is taken", me, FIG_S(me, 0x20), FIG_S(me, 0x22),
+		FIG_S(me, 0x24), FIG_S(me, 0x26));
+	FIG_S(me, 0x24) = FIG_S(me, 0x20); FIG_S(me, 0x26) = FIG_S(me, 0x22);
+	g_bcatStops++;
+}
+
 static int __cdecl h_mover(int p1)
 {
 	int me = FIG_CUR;
+	if (me > 0 && me < 0x51) cs_check(me, p1);
 	if ((!g_gsOn && !g_cwOn) || me < 1 || me > 0x50 || p1 == 1 || !FIG(me)[0x2c] || FIG(me)[0x31] != 3) return mover_jit(p1);
 	BYTE *f = FIG(me), own = f[0x189];
 	BOOL paced = g_gsOn && g_gsEff[me] >= 0;
@@ -13483,9 +13530,9 @@ static void gs_log_second(void)
 		groups++; sum += s;
 		if (s > worst) worst = s;
 	}
-	blog("march spread: groups %d, mean %.1f, max %d | pace slowed %d half %d hurried %d | chokes through %d waits %d released %d timeouts %d",
-		groups, groups ? (double)sum / groups : 0.0, worst, g_gsSlowed, g_gsHalf, g_gsHurried, g_cwExits, g_cwWaits, g_cwReleases, g_cwTimeouts);
-	g_gsSlowed = g_gsHalf = g_gsHurried = 0;
+	blog("march spread: groups %d, mean %.1f, max %d | pace slowed %d half %d hurried %d | chokes through %d waits %d released %d timeouts %d | catapult stops %d",
+		groups, groups ? (double)sum / groups : 0.0, worst, g_gsSlowed, g_gsHalf, g_gsHurried, g_cwExits, g_cwWaits, g_cwReleases, g_cwTimeouts, g_bcatStops);
+	g_gsSlowed = g_gsHalf = g_gsHurried = g_bcatStops = 0;
 	g_cwExits = g_cwWaits = g_cwReleases = g_cwTimeouts = 0;
 }
 
@@ -18123,6 +18170,7 @@ static void install_game_fixes(void)
 	g_fixAStar = GetPrivateProfileIntA("Game", "PathAStar", 1, g_iniPath) != 0;
 	g_fixGroupSpeed = GetPrivateProfileIntA("Game", "GroupSpeed", 1, g_iniPath) != 0;
 	g_fixChokeWait = GetPrivateProfileIntA("Game", "ChokeWait", 1, g_iniPath) != 0;
+	g_fixCatStop = GetPrivateProfileIntA("Game", "CatapultStop", 1, g_iniPath) != 0;
 	g_fixMopUpArchers = GetPrivateProfileIntA("Game", "MopUpArchers", 0, g_iniPath) != 0;
 	if (g_fixMopUpArchers) {   // (off: no hook, the game's own Mop-Up)
 		static const BYTE kMopUp[] = { 0x55, 0x8B, 0xEC, 0x83, 0xEC, 0x08 };   // push ebp; mov ebp,esp; sub esp,8
@@ -18152,7 +18200,7 @@ static void install_game_fixes(void)
 		g_aStarCheck = g_fixAStar && GetPrivateProfileIntA("Debug", "AStarCheck", 0, g_iniPath) != 0;
 		if (g_aStarCheck) logf_("A* check on: the game's own search runs after each, for comparison");
 	}
-	if (g_fixJitter || g_fixGroupSpeed || g_fixChokeWait) {   // (the mover hook: JitterFix, GroupSpeed, ChokeWait)
+	if (g_fixJitter || g_fixGroupSpeed || g_fixChokeWait || g_fixCatStop) {   // (the mover hook: JitterFix, GroupSpeed, ChokeWait, CatapultStop)
 		static const BYTE kMover[] = { 0x55, 0x8B, 0xEC, 0x83, 0xEC, 0x0C };   // push ebp; mov ebp,esp; sub esp,0Ch
 		static const BYTE kSwapQ[] = { 0x55, 0x8B, 0xEC, 0x83, 0xEC, 0x14 };   // push ebp; mov ebp,esp; sub esp,14h
 		BOOL mover = figLoop && hook_code((BYTE *)0x0048f1dd, kMover, sizeof kMover, h_mover, &o_mover);
@@ -18163,7 +18211,8 @@ static void install_game_fixes(void)
 				g_fixJitter = FALSE;
 			logf_("jitter fix %s", g_fixJitter ? "on" : "off");
 		}
-		if (!mover) g_fixGroupSpeed = g_fixChokeWait = FALSE;
+		if (!mover) g_fixGroupSpeed = g_fixChokeWait = g_fixCatStop = FALSE;
+		logf_("catapult stop %s", g_fixCatStop ? "on" : "off");
 		if (g_fixGroupSpeed || g_fixChokeWait || !mover)
 			logf_("group speed %s, choke waits %s", g_fixGroupSpeed ? "on" : "off", g_fixChokeWait ? "on" : "off");
 	}
