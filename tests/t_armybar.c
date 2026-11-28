@@ -1,0 +1,293 @@
+/* t_armybar.c - the battle's army bar, strength gauge and battle report ([Display] ArmyBar, StrengthGauge,
+ * BattleReport): counting the men, the cards' groups and states, the report's losses, the layout, and that the
+ * drawing touches only its own rows. Our own code. Included by tests.c. */
+
+/* a figure of side in group: type (0 peasants .. 6 knights, 7+ siege), men, state */
+static BYTE *t_ab_fig(int i, int side, int type, int group, int men, int state)
+{
+	BYTE *f = FIG(i);
+	memset(f, 0, 0x1b0);
+	f[0x2c] = (BYTE)side; f[0x12] = (BYTE)type; f[0x31] = (BYTE)state;
+	f[0x16a] = type == 1 ? 2 : type == 5 ? 1 : 0;   // crossbowmen and archers shoot
+	FIG_S(i, 0x178) = (short)group; FIG_S(i, 0x1a0) = (short)men;
+	FIG_S(i, 0x20) = (short)(10 + i); FIG_S(i, 0x22) = 20;
+	return f;
+}
+static void t_ab_off(void) { g_abBar = g_abGauge = g_abReport = FALSE; }
+
+TEST(armybar_switches_are_off_by_default_and_then_do_nothing)
+{
+	DeleteFileA(g_iniPath);
+	read_settings();
+	CHECK(!g_abBar); CHECK(!g_abGauge); CHECK(!g_abReport);
+	*(int *)0x0057c8fc = 2; *(int *)0x0052af94 = 3; *(BYTE *)0x004eac50 = 41; *(int *)0x0057c8cc = 1;   // a battle on the field
+	t_ab_fig(1, 1, 3, 7, 32, ST_IDLE);
+	LONG seq = g_abSeq;
+	ab_frame();                                         // off: nothing read, nothing handed on
+	CHECK_EQ(g_abSeq, seq);
+	CHECK(!ab_mouse(WM_LBUTTONDOWN, 400, 925, 1696));  // nor any click taken
+	CHECK(!ab_mouse(WM_LBUTTONUP, 400, 925, 1696));
+	static DWORD pic[1696 * 960];
+	for (int i = 0; i < 1696 * 960; i++) pic[i] = (DWORD)i * 2654435761u;
+	DWORD sum0 = cz_sum((BYTE *)pic, sizeof pic);
+	ab_draw(pic, 1696, 960, 1, FALSE);                  // nor drawn
+	CHECK_EQ(cz_sum((BYTE *)pic, sizeof pic), sum0);
+	*(int *)0x0057c8fc = 0;
+}
+
+TEST(armybar_one_card_per_group_of_your_side)
+{
+	t_ab_fig(1, 1, 3, 3, 32, ST_IDLE);
+	t_ab_fig(2, 1, 3, 3, 20, ST_IDLE);
+	t_ab_fig(3, 1, 3, 3, 5, ST_DYING);    // falling: not counted
+	t_ab_fig(4, 2, 4, 4, 32, ST_IDLE);    // the enemy's: no card
+	t_ab_fig(5, 1, 5, 5, 32, ST_IDLE);
+	t_ab_fig(6, 1, 0, 6, 10, ST_IDLE);    // a mixed group: peasants and swordsmen
+	t_ab_fig(7, 1, 3, 6, 32, ST_IDLE);
+	FIG(5)[0x09] = 1;                     // selected by player 1
+	static ab_fig f[81];
+	ab_take(f, 1);
+	ab_card c[AB_MAX];
+	int n = ab_cards(NULL, f, 1, c, AB_MAX);
+	REQUIRE(n == 3);
+	CHECK_EQ(c[0].group, 3); CHECK_EQ(c[0].men, 52); CHECK_EQ(c[0].figs, 2); CHECK_EQ(c[0].kind, 3); CHECK(!c[0].mixed);
+	CHECK_EQ(c[0].first, 1); CHECK(!c[0].sel);
+	CHECK_EQ(c[1].group, 5); CHECK_EQ(c[1].kind, 5); CHECK(c[1].sel);
+	CHECK_EQ(c[2].group, 6); CHECK_EQ(c[2].kind, 3); CHECK(c[2].mixed); CHECK_EQ(c[2].men, 42);
+	CHECK_EQ(ab_cards(NULL, f, 2, c, AB_MAX), 1);   // the other side's view
+	CHECK_EQ(ab_cards(NULL, f, 1, c, 2), 2);        // never more than room
+	t_ab_fig(8, 1, 8, 9, 0, ST_IDLE);               // a siege engine counts as one
+	ab_take(f, 1);
+	n = ab_cards(NULL, f, 1, c, AB_MAX);
+	CHECK_EQ(c[n - 1].group, 9); CHECK_EQ(c[n - 1].kind, 7); CHECK_EQ(c[n - 1].men, 1);
+}
+
+TEST(armybar_card_says_what_the_group_does)
+{
+	CHECK_EQ(ab_card_state(4, 0, 0, 0), AB_IDLE);
+	CHECK_EQ(ab_card_state(4, 1, 4, 4), AB_FIGHTING);   // one man in melee: the group fights
+	CHECK_EQ(ab_card_state(4, 0, 2, 1), AB_MOVING);     // half or more walking
+	CHECK_EQ(ab_card_state(4, 0, 1, 1), AB_SHOOTING);   // a straggler walks while the rest shoot
+	CHECK_EQ(ab_card_state(4, 0, 1, 0), AB_MOVING);
+	// from the figures: marching, chasing and waiting to step are moving; a shot in the last 120 steps is shooting
+	static ab_fig f[81];
+	ab_card c[AB_MAX];
+	t_ab_fig(1, 1, 3, 1, 32, ST_MARCH); t_ab_fig(2, 1, 3, 1, 32, ST_CHASE);
+	t_ab_fig(3, 1, 5, 2, 32, ST_IDLE); FIG(3)[0x182] = 60;
+	t_ab_fig(4, 1, 3, 3, 32, ST_IDLE); t_ab_fig(5, 1, 3, 3, 32, ST_MELEE);
+	t_ab_fig(6, 1, 5, 4, 32, ST_IDLE);
+	t_ab_fig(7, 1, 5, 5, 32, 17);                        // the ordered shot
+	ab_take(f, 1);
+	int n = ab_cards(NULL, f, 1, c, AB_MAX);
+	REQUIRE(n == 5);
+	CHECK_EQ(c[0].state, AB_MOVING); CHECK_EQ(c[1].state, AB_SHOOTING); CHECK_EQ(c[2].state, AB_FIGHTING);
+	CHECK_EQ(c[3].state, AB_IDLE); CHECK_EQ(c[4].state, AB_SHOOTING);
+}
+
+TEST(armybar_full_strength_keeps_the_fallen_until_the_group_is_gone)
+{
+	static ab_track t;
+	static ab_fig f[81];
+	ab_card c[AB_MAX];
+	ab_track_reset(&t, 1);
+	t_ab_fig(1, 1, 3, 3, 32, ST_IDLE); t_ab_fig(2, 1, 3, 3, 32, ST_IDLE); t_ab_fig(3, 2, 3, 4, 30, ST_IDLE);
+	ab_take(f, 1); ab_track_step(&t, f);
+	FIG_S(1, 0x1a0) = 20;                               // losses
+	FIG(2)[0x2c] = 0;                                   // a figure fallen and its slot emptied
+	ab_take(f, 1); ab_track_step(&t, f);
+	REQUIRE(ab_cards(&t, f, 1, c, AB_MAX) == 1);
+	CHECK_EQ(c[0].men, 20); CHECK_EQ(c[0].full, 64);
+	FIG(1)[0x2c] = 0;                                   // the whole group gone
+	ab_take(f, 1); ab_track_step(&t, f);
+	CHECK_EQ(ab_cards(&t, f, 1, c, AB_MAX), 0);
+	t_ab_fig(5, 1, 0, 3, 25, ST_IDLE);                  // its number again: a new group, its own strength
+	ab_take(f, 1); ab_track_step(&t, f);
+	REQUIRE(ab_cards(&t, f, 1, c, AB_MAX) == 1);
+	CHECK_EQ(c[0].men, 25); CHECK_EQ(c[0].full, 25);
+	// a regroup takes the figure's starting men along
+	t_ab_fig(6, 1, 0, 8, 30, ST_IDLE);
+	ab_take(f, 1); ab_track_step(&t, f);
+	FIG_S(6, 0x178) = 3; FIG_S(6, 0x1a0) = 10;
+	ab_take(f, 1); ab_track_step(&t, f);
+	REQUIRE(ab_cards(&t, f, 1, c, AB_MAX) == 1);
+	CHECK_EQ(c[0].men, 35); CHECK_EQ(c[0].full, 55);
+}
+
+TEST(armybar_card_flashes_when_its_group_loses_men)
+{
+	ab_card prev[2] = { { .group = 3, .men = 50 }, { .group = 5, .men = 40, .flash = 1000 } };
+	ab_card c[3] = { { .group = 3, .men = 48 }, { .group = 5, .men = 40 }, { .group = 9, .men = 30 } };
+	ab_flash(c, 3, prev, 2, 5000);
+	CHECK_EQ(c[0].flash, 5000);                         // lost men: from now
+	CHECK_EQ(c[1].flash, 1000);                         // no loss: the flash it had goes on fading
+	CHECK_EQ(c[2].flash, 0);                            // a new group doesn't flash
+	CHECK(ab_flashing(&c[0], 5000 + AB_FLASH_MS - 1));
+	CHECK(!ab_flashing(&c[0], 5000 + AB_FLASH_MS));
+	CHECK(!ab_flashing(&c[2], 5000));
+}
+
+TEST(armybar_gauge_counts_men_by_side)
+{
+	static ab_fig f[81];
+	int men[2];
+	t_ab_fig(1, 1, 3, 1, 32, ST_IDLE); t_ab_fig(2, 1, 6, 2, 25, ST_MELEE);
+	t_ab_fig(3, 1, 3, 1, 9, ST_DYING);                  // falling: gone
+	t_ab_fig(4, 1, 8, 3, 1, ST_IDLE);                   // an engine: not men
+	t_ab_fig(5, 2, 0, 4, 32, ST_IDLE); t_ab_fig(6, 3, 0, 5, 10, ST_IDLE);   // everyone else is the enemy
+	ab_take(f, 1);
+	ab_side_men(f, 1, men);
+	CHECK_EQ(men[0], 57); CHECK_EQ(men[1], 42);
+	ab_side_men(f, 2, men);
+	CHECK_EQ(men[0], 32); CHECK_EQ(men[1], 67);
+}
+
+TEST(armybar_report_losses_by_type)
+{
+	static ab_track t;
+	static ab_fig f[81];
+	int left[2][AB_KINDS];
+	ab_track_reset(&t, 1);
+	t_ab_fig(1, 1, 3, 1, 32, ST_IDLE); t_ab_fig(2, 1, 3, 1, 11, ST_IDLE); t_ab_fig(3, 1, 5, 2, 32, ST_IDLE);
+	t_ab_fig(4, 2, 4, 3, 32, ST_IDLE); t_ab_fig(5, 2, 9, 4, 0, ST_IDLE);
+	ab_take(f, 1); ab_track_step(&t, f);
+	CHECK_EQ(t.startSum[0][3], 43); CHECK_EQ(t.startSum[0][5], 32); CHECK_EQ(t.startSum[1][4], 32); CHECK_EQ(t.startSum[1][7], 1);
+	FIG_S(1, 0x1a0) = 5; FIG(2)[0x31] = ST_DYING; FIG(5)[0x2c] = 0;   // losses, a falling figure, an engine destroyed
+	ab_take(f, 1); ab_track_step(&t, f);
+	FIG(2)[0x2c] = 0;
+	t_ab_fig(2, 2, 0, 6, 20, ST_IDLE);                  // its slot filled by a new figure (the enemy's peasants)
+	ab_take(f, 1); ab_track_step(&t, f);
+	ab_left(f, 1, left);
+	CHECK_EQ(left[0][3], 5); CHECK_EQ(t.startSum[0][3], 43);   // 38 swordsmen lost
+	CHECK_EQ(left[0][5], 32);
+	CHECK_EQ(left[1][7], 0); CHECK_EQ(t.startSum[1][7], 1);
+	CHECK_EQ(t.startSum[1][0], 20); CHECK_EQ(left[1][0], 20);
+	FIG_S(3, 0x1a0) = 40;                               // more men than it started with: never a negative loss
+	ab_take(f, 1); ab_track_step(&t, f); ab_left(f, 1, left);
+	CHECK_EQ(t.startSum[0][5], 40); CHECK_EQ(left[0][5], 40);
+}
+
+TEST(armybar_report_men_moved_between_figures_are_not_new_men)
+{
+	static ab_track t;
+	static ab_fig f[81];
+	int left[2][AB_KINDS];
+	ab_track_reset(&t, 1);
+	t_ab_fig(1, 1, 0, 1, 32, ST_IDLE); t_ab_fig(2, 1, 0, 1, 32, ST_IDLE); t_ab_fig(3, 1, 0, 1, 6, ST_IDLE);
+	ab_take(f, 1); ab_track_step(&t, f);
+	CHECK_EQ(t.startSum[0][0], 70);
+	FIG_S(1, 0x1a0) = 20;                               // 12 men lost
+	ab_take(f, 1); ab_track_step(&t, f);
+	FIG_S(1, 0x1a0) = 26; FIG(3)[0x2c] = 0;             // the smallest figure tops the other up and goes
+	ab_take(f, 1); ab_track_step(&t, f);
+	FIG_S(1, 0x1a0) = 32; FIG_S(2, 0x1a0) = 26;         // and men move between the two left
+	ab_take(f, 1); ab_track_step(&t, f); ab_left(f, 1, left);
+	CHECK_EQ(t.startSum[0][0], 70); CHECK_EQ(left[0][0], 58);   // still 12 lost, as the game's own ratings count them
+}
+
+TEST(armybar_cards_fit_the_field_and_clicks_find_them)
+{
+	static const int fws[] = { 956, 1372, 2236 };
+	for (int a = 0; a < 3; a++)
+		for (int n = 1; n <= AB_MAX; n++) {
+			int fw = fws[a], shown = ab_layout(fw, n, 0, NULL), prevRight = -1;
+			CHECK(shown >= 1 && shown <= n);
+			if (n <= 13) CHECK_EQ(shown, n);            // (13 fit the narrowest field, the 4:3 battle)
+			for (int k = 0; k < shown; k++) {
+				RECT r;
+				ab_layout(fw, n, k, &r);
+				CHECK(r.left >= 0 && r.right <= fw && r.left > prevRight);
+				CHECK(r.right - r.left >= 64 && r.right - r.left <= 116);
+				CHECK_EQ(r.bottom, 2 * GAME_H - 6); CHECK_EQ(r.bottom - r.top, AB_CH);
+				CHECK_EQ(ab_hit(fw, n, (r.left + r.right) / 2, (r.top + r.bottom) / 2), k);
+				CHECK_EQ(ab_hit(fw, n, r.right + 1, (r.top + r.bottom) / 2), -1);   // the gap
+				CHECK_EQ(ab_hit(fw, n, (r.left + r.right) / 2, r.top - 1), -1);     // above
+				prevRight = r.right;
+			}
+		}
+	CHECK_EQ(ab_layout(1372, 0, 0, NULL), 0);
+	CHECK_EQ(ab_hit(1372, 0, 600, 925), -1);
+}
+
+TEST(armybar_draws_only_its_rows_and_puts_them_back)
+{
+	static DWORD pic[1696 * 960], orig[1696 * 960];
+	for (int i = 0; i < 1696 * 960; i++) orig[i] = pic[i] = (DWORD)i * 2654435761u & 0xffffff;
+	g_abBar = g_abGauge = TRUE; g_abReport = FALSE; g_menuOpen = FALSE;
+	ab_view v;
+	memset(&v, 0, sizeof v);
+	v.bar = v.gauge = 1; v.n = 2; v.col[0] = v.col[1] = -1;
+	v.c[0] = (ab_card){ .group = 3, .kind = 3, .men = 40, .full = 64, .figs = 2, .first = 1, .state = AB_FIGHTING, .sel = 1 };
+	v.c[1] = (ab_card){ .group = 5, .kind = 5, .men = 64, .full = 64, .figs = 2, .first = 3, .state = AB_SHOOTING };
+	v.men[0] = 104; v.men[1] = 90; v.menStart[0] = 128; v.menStart[1] = 128;
+	ab_publish(&v);
+	ab_draw(pic, 1696, 960, 1, TRUE);
+	int changedOut = 0, changedBar = 0, changedGauge = 0;
+	for (int y = 0; y < 960; y++)
+		for (int x = 0; x < 1696; x++) {
+			BOOL diff = pic[y * 1696 + x] != orig[y * 1696 + x];
+			if (!diff) continue;
+			if (y >= 2 * GAME_H - 8 - AB_CH) changedBar++;
+			else if (y >= 48 && y < 76) changedGauge++;
+			else changedOut++;
+			CHECK(x < 1696 - 324 || !diff);             // never over the side panel
+		}
+	CHECK_EQ(changedOut, 0);
+	CHECK(changedBar > 1000); CHECK(changedGauge > 1000);
+	ab_undo(pic, 1696);                                 // the picture as it was (kept for smooth scrolling)
+	CHECK(!memcmp(pic, orig, sizeof pic));
+	ab_draw(pic, 1696, 960, 1, FALSE);                  // not kept: drawn for good
+	CHECK(memcmp(pic, orig, sizeof pic) != 0);
+	// the double-size picture: the same places, twice as large
+	static DWORD big[3392 * 1920];
+	memset(big, 0, sizeof big);
+	ab_draw(big, 3392, 1920, 2, FALSE);
+	int rowsHit = 0;
+	for (int y = 0; y < 1920; y++) { BOOL any = FALSE; for (int x = 0; x < 3392 && !any; x++) any = big[y * 3392 + x] != 0; rowsHit += any; }
+	CHECK(rowsHit > 2 * AB_CH + 20); CHECK(rowsHit < 2 * (AB_CH + 8 + 28) + 1);
+	g_menuOpen = TRUE;                                  // the settings panel open: nothing over it
+	memcpy(pic, orig, sizeof pic);
+	ab_draw(pic, 1696, 960, 1, FALSE);
+	CHECK(!memcmp(pic, orig, sizeof pic));
+	g_menuOpen = FALSE;
+	memset(&v, 0, sizeof v); ab_publish(&v);
+	t_ab_off();
+}
+
+TEST(armybar_report_shown_until_a_click)
+{
+	static DWORD pic[1696 * 960], orig[1696 * 960];
+	for (int i = 0; i < 1696 * 960; i++) orig[i] = pic[i] = 0x203040;
+	g_abReport = TRUE; g_abBar = FALSE; g_abGauge = FALSE;
+	ab_view v;
+	memset(&v, 0, sizeof v);
+	v.report = 1; v.secs = 155;
+	v.start[0][3] = 75; v.left[0][3] = 40; v.start[1][4] = 125; v.left[1][4] = 0;
+	ab_publish(&v);
+	ab_draw(pic, 1696, 960, 1, FALSE);
+	CHECK(memcmp(pic, orig, sizeof pic) != 0);
+	*(int *)0x0057c8fc = 2; *(BYTE *)0x004eac50 = 43;
+	g_abReportUp = TRUE;
+	CHECK(!ab_mouse(WM_LBUTTONDOWN, 10, 10, 1696));    // a click closes it, and goes on to the game (its result scroll)
+	CHECK(!g_abReportUp);
+	CHECK(!ab_mouse(WM_LBUTTONUP, 10, 10, 1696));
+	*(int *)0x0057c8fc = 0; *(BYTE *)0x004eac50 = 0;
+	memset(&v, 0, sizeof v); ab_publish(&v);
+	t_ab_off();
+}
+
+TEST(armybar_report_goes_with_the_scroll_not_over_the_ratings)
+{
+	ab_view v;
+	g_abReport = TRUE; g_abReportUp = TRUE; g_abHave = TRUE; g_abReportDone = TRUE;
+	*(int *)0x0057c8fc = 0; *(int *)0x0052af94 = 2;
+	*(BYTE *)0x004eac50 = 43;                           // the result scroll, the game already out of the battle mode
+	ab_frame();
+	REQUIRE(ab_read(&v)); CHECK(v.report); CHECK(g_abReportUp);
+	*(BYTE *)0x004eac50 = 46;                           // the game's Battle Master ratings: the same losses, its own
+	ab_frame();
+	REQUIRE(ab_read(&v)); CHECK(!v.report); CHECK(!g_abReportUp);
+	*(int *)0x0052af94 = 0; *(BYTE *)0x004eac50 = 0;
+	g_abHave = g_abReportDone = FALSE;
+	memset(&v, 0, sizeof v); ab_publish(&v);
+	t_ab_off();
+}
