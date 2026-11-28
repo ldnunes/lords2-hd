@@ -55,6 +55,7 @@ foreach ($step in $Steps) {
         }
         'mopup'  { Post 25 ([int]$arg) 0 }   # battle test: Mop-Up for side n at the next battle step
         'march'  { $x, $y = $arg -split ','; Post 26 (([int]$y -shl 16) -bor [int]$x) 0 }   # battle test: every human group marches to x,y
+        'army'   { $x, $y = $arg -split ','; Post 30 (([int]$y -shl 16) -bor [int]$x) 0 }   # battle test: all of side 1's soldiers as one group, to x,y
         'wheel'  { $n, $x, $y = $arg -split ','; Post 27 ([int]$n) (([long][int]$y -shl 16) -bor ([int]$x -band 0xffff)) }   # wheel:<notches>,<client x>,<client y> (+ in, - out; window px)
         'video'  { Post 8 ([int]$arg) 0 }   # play video n of the DLL's test table (hang, jail, axmen, cart, win_game, intro, credits, castle1, bat_win1, imptitle)
         'shot1x' {   # the game's own frame at 1x (no HD art, no scaling) as shots\<name>.png

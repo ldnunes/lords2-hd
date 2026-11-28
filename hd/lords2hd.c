@@ -7781,6 +7781,7 @@ static void client_to_game_(int *x, int *y, const int *x0, const int *y0)
 static int g_fakeEdge;
 static volatile int g_testMopUp;   // remote testing: run Mop-Up for this side at the next battle step
 static volatile int g_testOrder;   // remote testing: march every human group to a cell
+static volatile int g_testArmy;    // remote testing: all of side 1's soldiers selected as one group, sent to a cell
 static LRESULT remote_message(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 {
 	int n = msg - WM_REMOTE;
@@ -7887,6 +7888,10 @@ static LRESULT remote_message(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 	}
 	if (n == 26) { // testing: order every human group to march to cell (x = low word, y = high word of w)
 		g_testOrder = (int)wp | 0x40000000;
+		return 0;
+	}
+	if (n == 30) { // testing: select all your soldiers as one group and order it to cell (x = low word, y = high word of w)
+		g_testArmy = (int)wp | 0x40000000;
 		return 0;
 	}
 	if (n == 27) { // testing: the wheel turned w notches (+ in, - out) over client point x, y of l
@@ -14787,6 +14792,23 @@ static void __cdecl h_fig_loop(void)
 				((void (__cdecl *)(int, int, int, int, int, int))0x00479e90)(g, x, y, 0, 0, 0);
 				if (g_blog) blog("TEST: group %d ordered to %d,%d", g, x, y);
 			}
+	}
+	if (g_testArmy && g_remote) {   // as a box round your whole army and a click: the game's selection makes it one group
+		int x = g_testArmy & 0xffff, y = (g_testArmy >> 16) & 0x3fff, n = 0, first = 0;
+		g_testArmy = 0;
+		for (int i = 1; i < 0x51; i++) {
+			BYTE *f = FIG(i);
+			BOOL pick = f[0x2c] == 1 && f[0x31] != 2 && f[0x12] < 7;
+			if (pick) { n++; if (!first) first = i; }
+			if (pick) f[0x09] = 1;
+			else if (f[0x09] == 1) f[0x09] = 0;
+		}
+		if (first) {
+			((void (__cdecl *)(unsigned))0x00478987)(1);
+			int g = FIG_S(first, 0x178);
+			((void (__cdecl *)(int, int, int, int, int, int))0x00479e90)(g, x, y, 0, 0, 0);
+			if (g_blog) blog("TEST: side 1's %d soldiers made group %d, ordered to %d,%d", n, g, x, y);
+		}
 	}
 	LARGE_INTEGER c0, c1;
 	QueryPerformanceCounter(&c0);
