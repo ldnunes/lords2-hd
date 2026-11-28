@@ -58,6 +58,15 @@ static BOOL battle_zoom_on(void);
 static int g_clickLog;
 static void clicklog_msg(UINT msg, WPARAM wp, LPARAM lp);
 static void clicklog_frame(void);
+// [Display] ArmyBar, StrengthGauge, BattleReport: the battle's army bar, strength gauge and report (ab_frame)
+static BOOL g_abBar, g_abGauge, g_abReport;
+static BOOL g_abReportUp;   // the battle report is on screen (until a click)
+static void ab_frame(void);
+static void ab_draw(DWORD *px, int w, int h, int s, BOOL keep);
+static void ab_undo(DWORD *px, int w);
+static BOOL ab_mouse(UINT msg, int px, int py, int pw);
+static BOOL ab_client_p(int x, int y, int *px, int *py, int *pw);
+static BOOL ab_game_p(int gx, int gy, int *px, int *py, int *pw);
 // ---------------------------------------------------------------------------------------------
 // Forwarding to the real ddraw.dll
 
@@ -245,6 +254,10 @@ static void read_settings(void)
 	if (g_statsOn < 0 || g_statsOn > 2) g_statsOn = 0;
 	if (GetPrivateProfileIntA("Debug", "Stats", 0, g_iniPath)) g_statsOn = 2;
 	g_miniPop = GetPrivateProfileIntA("Display", "MinimapPop", 0, g_iniPath) != 0;
+	g_abBar = GetPrivateProfileIntA("Display", "ArmyBar", 0, g_iniPath) != 0;
+	g_abGauge = GetPrivateProfileIntA("Display", "StrengthGauge", 0, g_iniPath) != 0;
+	g_abReport = GetPrivateProfileIntA("Display", "BattleReport", 0, g_iniPath) != 0;
+	if (g_abBar || g_abGauge || g_abReport) logf_("battle display: army bar %d, strength gauge %d, battle report %d", g_abBar, g_abGauge, g_abReport);
 	g_wheelZoom = max(0, min(2, (int)GetPrivateProfileIntA("Display", "WheelZoom", 1, g_iniPath)));
 	g_countyZoom = GetPrivateProfileIntA("Display", "CountyZoom", 1, g_iniPath) != 0;
 	g_czCheckAll = GetPrivateProfileIntA("Debug", "CountyZoomCheck", 0, g_iniPath) != 0;
@@ -6333,8 +6346,11 @@ static BOOL present_battle(const PALETTEENTRY *pal, BOOL palSame)
 	if (wz) src = wz_apply(src, sw, sh, big ? 2 : 1, mapW);
 	bi.biWidth = sw;
 	bi.biHeight = -sh;
+	// the army bar, strength gauge and battle report over it (the pictures kept for smooth scrolling are put back)
+	ab_draw((DWORD *)src, sw, sh, sw / lw, TRUE);
 	shot_save(src, sw, sh);
 	put_picture(dc, &v, src, sw, sh, big ? COLORONCOLOR : HALFTONE);
+	ab_undo((DWORD *)src, sw);
 	ReleaseDC(g_hwnd, dc);
 	return TRUE;
 }
@@ -6945,6 +6961,7 @@ static BOOL present(void)
 		int gdiMode = vh < GAME_H * 4 && vh != GAME_H * 2 ? HALFTONE : COLORONCOLOR;
 		int dw = room ? roomW * 2 : sw * 2;
 		if (entry_dark(room ? g_room.out : g_frame2x, dw, GAME_H * 2, dw * 3 / 4)) { ReleaseDC(g_hwnd, dc); InterlockedExchange(&g_forcePresent, 1); mark_dirty(); return FALSE; } // retried until drawn or shown
+		if (!room && (IN_BATTLE_NOW() || g_abReportUp)) ab_draw(g_frame2x, dw, GAME_H * 2, 1, FALSE);   // the army bar, gauge and report
 		shot_save(room ? g_room.out : g_frame2x, dw, GAME_H * 2);
 		put_picture(dc, &v, room ? g_room.out : g_frame2x, dw, GAME_H * 2, gdiMode);
 	}
@@ -7968,6 +7985,11 @@ static LRESULT remote_message(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 	if (n == 2) g_lbDown = TRUE; else if (n == 3) g_lbDown = FALSE;
 	if (n == 6 && g_menuEatRUp) { g_menuEatRUp = FALSE; return 0; }
 	if (g_menuOpen) { if (n == 1) menu_hover(fx, fy); if (n == 2) menu_click(-1, -1, fx, fy); if (n == 5) { menu_toggle(); g_menuEatRUp = TRUE; } return 0; } // the scroll only
+	if (n == 2 || n == 3) {   // the army bar's cards (the driver aims at the picture as a player does)
+		int px, py, pw;
+		if (!ab_game_p(fx, fy, &px, &py, &pw)) px = py = -1, pw = 0;
+		if (ab_mouse(n == 2 ? WM_LBUTTONDOWN : WM_LBUTTONUP, px, py, pw)) return 0;
+	}
 	{
 		static BOOL btnDown;
 		int btn = cycle_button_at(fx, fy);
@@ -8068,6 +8090,11 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 		}
 	}
 	if (msg == WM_MOUSEWHEEL && (cz_wheel(wp, lp) || wz_wheel(wp, lp))) return 0;   // the county map or a battle's field: the wheel zoom
+	if (msg == WM_LBUTTONDOWN || msg == WM_LBUTTONUP) {   // the army bar's cards: theirs, not the game's (press and release)
+		int px, py, pw;
+		if (!ab_client_p((short)LOWORD(lp), (short)HIWORD(lp), &px, &py, &pw)) px = py = -1, pw = 0;
+		if (ab_mouse(msg, px, py, pw)) return 0;
+	}
 	if (msg >= WM_MOUSEFIRST && msg <= WM_MOUSELAST && msg != WM_MOUSEWHEEL) {
 		int x = (short)LOWORD(lp), y = (short)HIWORD(lp);
 		if (msg == WM_LBUTTONUP) { client_to_game(&x, &y); g_fieldDrag = FALSE; }   // the release still counts on the field
@@ -11091,6 +11118,7 @@ static char __cdecl h_game_frame(void)
 		next.QuadPart = now.QuadPart + period;
 	}
 	char r = o_game_frame();
+	ab_frame();   // the army bar, gauge and report: the figures read for the picture (nothing changed)
 	yesno_keep();
 	clicklog_frame();
 	return r;
@@ -14517,6 +14545,601 @@ static void battle_reset(void)
 	memset(g_cBest, 0, sizeof g_cBest); memset(g_cTarget, 0, sizeof g_cTarget); memset(g_cAvoid, 0, sizeof g_cAvoid);
 }
 
+// ---------------------------------------------------------------------------------------------
+// Army bar, strength gauge and battle report ([Display] ArmyBar, StrengthGauge, BattleReport; all off by default).
+// The HD layer draws them over the battle picture from a reading of the figures; nothing in the game changes,
+// except a click on a card, which selects that group the way the game's stored-selection keys 1-9 do
+// (FUN_0043c910): the group's figures become the player's selection mask (FUN_00479473, the game's own builder of
+// a group's mask, as it fills the stored selections at a battle's start), the mask is applied to the figures
+// (FUN_0047935b) and, in single player only, made the selected group (FUN_00478987: a whole group keeps its
+// number). In multiplayer the selection goes out with the next order like any other (FUN_00445063 rebuilds the
+// mask from the figures). A double-click also puts the view there, as the keys do.
+// The figures are read once a game frame on the game's thread (ab_frame) into a view the presenter draws (ab_draw).
+// Men are counted as the game keeps them (+0x1a0 of each live figure), never the computer's strength figure (it has
+// a random part). Battle types: 0 peasants, 1 crossbowmen, 2 maces, 3 swords, 4 pikemen, 5 archers, 6 knights,
+// 7+ siege engines (counted as engines, not men).
+#define AB_KINDS 8
+#define AB_MAX 40
+#define AB_FLASH_MS 450
+#define AB_CH 58          // a card's height, in picture units (the zoomed-out battle's: the field 1:1)
+static const char *const kAbKind[AB_KINDS] = { "Peasants", "Crossbowmen", "Macemen", "Swordsmen", "Pikemen", "Archers", "Knights", "Siege engines" };
+static const char *const kAbBadge[AB_KINDS] = { "Pe", "Xb", "Ma", "Sw", "Pk", "Ar", "Kn", "Sg" };
+enum { AB_IDLE, AB_MOVING, AB_SHOOTING, AB_FIGHTING };
+static const char *const kAbState[4] = { "Idle", "Moving", "Shooting", "Fighting" };
+typedef struct { BYTE side, type, state, ranged, reload, sel; short group, men, x, y; } ab_fig;   // side 0: an empty slot
+typedef struct { short group, kind, mixed, men, full, figs, first, state, sel; DWORD flash; } ab_card;
+typedef struct {   // a battle's figures since its start: each slot's figure as it appeared, and its last group
+	BYTE was[81], seen[81], side[81], kind[81];
+	short start[81], group[81];
+	int startSum[2][AB_KINDS];   // [0] your side, [1] the others
+	int last[2][AB_KINDS];       // the men alive at the last reading
+	int me, begun;
+} ab_track;
+typedef struct {   // what the presenter draws
+	int bar, gauge, report;
+	int n; ab_card c[AB_MAX];
+	int men[2], menStart[2], col[2];   // soldiers left and at the start; each side's colour (a palette index, -1 none)
+	int start[2][AB_KINDS], left[2][AB_KINDS], secs;
+} ab_view;
+
+static int ab_kind(int type) { return type < 7 ? type : 7; }
+static BOOL ab_alive(const ab_fig *f) { return f->side && f->state != 2; }
+static int ab_value(const ab_fig *f) { return !ab_alive(f) ? 0 : f->type < 7 ? max(0, f->men) : 1; }   // men, or 1 an engine
+static void ab_take(ab_fig *f, int me)
+{
+	memset(f, 0, sizeof *f);
+	for (int i = 1; i < 0x51; i++) {
+		BYTE *p = FIG(i);
+		ab_fig *a = &f[i];
+		a->side = p[0x2c]; a->type = p[0x12]; a->state = p[0x31]; a->ranged = p[0x16a] != 0; a->reload = p[0x182];
+		a->sel = me && p[0x09] == me;   // (+0x09: the player whose selection the figure is in)
+		a->group = FIG_S(i, 0x178); a->men = FIG_S(i, 0x1a0); a->x = FIG_S(i, 0x20); a->y = FIG_S(i, 0x22);
+	}
+}
+static void ab_track_reset(ab_track *t, int me) { memset(t, 0, sizeof *t); memset(t->group, 0xff, sizeof t->group); t->me = me; }
+// A figure counts from the first reading its slot holds it (a slot emptied and filled again is a new figure).
+// The men at the start, by side and kind: those of the first reading, and after it only a rise in the total
+// (men move between figures during a battle, so one figure's men going up is no new men: counted per figure, a
+// lost battle came to 915 men at the start where the game's own ratings and its first reading said 864).
+static void ab_track_step(ab_track *t, const ab_fig *f)
+{
+	int cur[2][AB_KINDS];
+	memset(cur, 0, sizeof cur);
+	for (int i = 1; i < 0x51; i++) {
+		const ab_fig *a = &f[i];
+		BOOL here = a->side != 0;
+		if (here && (!t->was[i] || a->side != t->side[i] || ab_kind(a->type) != t->kind[i])) {   // (or another figure in the slot)
+			t->seen[i] = 1; t->side[i] = a->side; t->kind[i] = (BYTE)ab_kind(a->type);
+			t->start[i] = (short)(a->type < 7 ? max(0, a->men) : 1);
+		}
+		if (here) t->group[i] = a->group;
+		t->was[i] = (BYTE)here;
+		if (ab_alive(a)) cur[a->side == t->me ? 0 : 1][ab_kind(a->type)] += ab_value(a);
+	}
+	for (int s = 0; s < 2; s++)
+		for (int k = 0; k < AB_KINDS; k++) {
+			if (!t->begun) t->startSum[s][k] = cur[s][k];
+			else if (cur[s][k] > t->last[s][k]) t->startSum[s][k] += cur[s][k] - t->last[s][k];
+			t->last[s][k] = cur[s][k];
+		}
+	t->begun = 1;
+	// a fallen figure's men stay with its group until no one of that group is left (its number may come back as a new group)
+	for (int i = 1; i < 0x51; i++) {
+		if (!t->seen[i] || t->was[i] || t->group[i] < 0) continue;
+		BOOL any = FALSE;
+		for (int j = 1; j < 0x51 && !any; j++) any = f[j].side == t->side[i] && ab_alive(&f[j]) && f[j].group == t->group[i];
+		if (!any) t->group[i] = -1;
+	}
+}
+static int ab_card_state(int figs, int melee, int moving, int shooting)
+{
+	if (melee) return AB_FIGHTING;
+	if (moving && 2 * moving >= figs) return AB_MOVING;
+	if (shooting) return AB_SHOOTING;
+	return moving ? AB_MOVING : AB_IDLE;
+}
+// One card per group of side me with a live figure, in group order. full: the men its figures had at the start
+// (those fallen too); t may be NULL (full = men).
+static int ab_cards(const ab_track *t, const ab_fig *f, int me, ab_card *out, int max)
+{
+	int men[81] = { 0 }, figs[81] = { 0 }, first[81] = { 0 }, melee[81] = { 0 }, moving[81] = { 0 }, shoot[81] = { 0 }, sel[81] = { 0 }, full[81] = { 0 };
+	int kv[81][AB_KINDS];
+	memset(kv, 0, sizeof kv);
+	for (int i = 1; i < 0x51; i++) {
+		const ab_fig *a = &f[i];
+		if (!me || a->side != me || !ab_alive(a) || a->group < 0 || a->group > 80) continue;
+		int g = a->group, v = ab_value(a), st = a->state;
+		figs[g]++;
+		if (!first[g]) first[g] = i;
+		men[g] += v;
+		kv[g][ab_kind(a->type)] += v > 0 ? v : 1;
+		if (st == 4) melee[g]++;
+		else if (st == 1 || st == 3 || st == 8 || st == 9) moving[g]++;   // waiting to step, marching, chasing, walking
+		if ((a->ranged && a->reload) || st == 17) shoot[g]++;             // a shot in the last 120 steps (+0x182), an ordered shot
+		if (a->sel) sel[g]++;
+	}
+	if (t) for (int i = 1; i < 0x51; i++)
+		if (t->seen[i] && t->side[i] == me && t->group[i] >= 0 && t->group[i] <= 80) full[t->group[i]] += t->start[i];
+	int n = 0;
+	for (int g = 0; g <= 80 && n < max; g++) {
+		if (!figs[g]) continue;
+		ab_card *c = &out[n++];
+		memset(c, 0, sizeof *c);
+		c->group = (short)g; c->men = (short)men[g]; c->full = (short)max(full[g], men[g]); c->figs = (short)figs[g];
+		c->first = (short)first[g]; c->sel = sel[g] > 0;
+		int best = 0, kinds = 0;
+		for (int k = 0; k < AB_KINDS; k++) { if (kv[g][k]) kinds++; if (kv[g][k] > kv[g][best]) best = k; }
+		c->kind = (short)best; c->mixed = kinds > 1;
+		c->state = (short)ab_card_state(figs[g], melee[g], moving[g], shoot[g]);
+	}
+	return n;
+}
+// A card whose group lost men since the last reading flashes from now.
+static void ab_flash(ab_card *c, int n, const ab_card *prev, int pn, DWORD now)
+{
+	for (int k = 0; k < n; k++) {
+		c[k].flash = 0;
+		for (int j = 0; j < pn; j++)
+			if (prev[j].group == c[k].group) { c[k].flash = c[k].men < prev[j].men ? now : prev[j].flash; break; }
+	}
+}
+static BOOL ab_flashing(const ab_card *c, DWORD now) { return c->flash && now - c->flash < AB_FLASH_MS; }
+// Soldiers left (no siege engines): [0] side me, [1] everyone else.
+static void ab_side_men(const ab_fig *f, int me, int men[2])
+{
+	men[0] = men[1] = 0;
+	for (int i = 1; i < 0x51; i++) if (ab_alive(&f[i]) && f[i].type < 7) men[f[i].side == me ? 0 : 1] += ab_value(&f[i]);
+}
+static void ab_left(const ab_fig *f, int me, int left[2][AB_KINDS])
+{
+	memset(left, 0, sizeof(int) * 2 * AB_KINDS);
+	for (int i = 1; i < 0x51; i++) if (ab_alive(&f[i])) left[f[i].side == me ? 0 : 1][ab_kind(f[i].type)] += ab_value(&f[i]);
+}
+// Card k of n along the bottom of a field fw wide (picture units, the field's bottom at 2 * GAME_H). Returns how
+// many cards fit (the rest aren't shown).
+static int ab_layout(int fw, int n, int k, RECT *r)
+{
+	const int m = 6, gap = 4;
+	if (n <= 0) return 0;
+	int cw = (fw - 2 * m - (n - 1) * gap) / n;
+	if (cw > 116) cw = 116;
+	if (cw < 64) cw = 64;
+	int shown = min(n, (fw - 2 * m + gap) / (cw + gap));
+	int x0 = (fw - (shown * cw + (shown - 1) * gap)) / 2;
+	if (r) { r->left = x0 + k * (cw + gap); r->right = r->left + cw; r->bottom = 2 * GAME_H - 6; r->top = r->bottom - AB_CH; }
+	return shown;
+}
+static int ab_hit(int fw, int n, int px, int py)
+{
+	int shown = ab_layout(fw, n, 0, NULL);
+	for (int k = 0; k < shown; k++) {
+		RECT r;
+		ab_layout(fw, n, k, &r);
+		if (px >= r.left && px < r.right && py >= r.top && py < r.bottom) return k;
+	}
+	return -1;
+}
+
+// ---- the view, handed from the game's thread to the presenter (two buffers and a count)
+static ab_view g_abBuf[2];
+static volatile LONG g_abSeq;
+static void ab_publish(const ab_view *v)
+{
+	static ab_view last;
+	if (!memcmp(&last, v, sizeof *v)) return;
+	last = *v;
+	g_abBuf[(g_abSeq + 1) & 1] = *v;
+	InterlockedIncrement(&g_abSeq);
+	InterlockedExchange(&g_forcePresent, 1);
+	mark_dirty();
+}
+static BOOL ab_read(ab_view *v)
+{
+	for (int t = 0; t < 8; t++) {
+		LONG s = g_abSeq;
+		*v = g_abBuf[s & 1];
+		if (g_abSeq == s) return TRUE;
+	}
+	return FALSE;
+}
+
+// ---- the game's thread
+static ab_track g_abT;
+static ab_fig g_abLast[81];
+static ab_card g_abPrev[AB_MAX];
+static int g_abPrevN, g_abStep, g_abCol[2] = { -1, -1 };
+static BOOL g_abOn, g_abHave, g_abReportDone, g_abReportUp, g_abEatUp;
+static DWORD g_abMs, g_abFrameT, g_abClickT;
+static int g_abClickGroup = -1, g_abLoggedN = -1, g_abLoggedW;
+static int ab_side_colour(int side)   // a side's colour on the battle minimap (as FUN_004bc51a; minimap_dots_paint)
+{
+	BYTE *spr = *(BYTE **)0x004e5d40;
+	if (side < 0 || side > 6 || !spr || !mem_readable(spr, 7 * 16)) return -1;
+	int frame = side == 6 ? 6 : *(BYTE *)(0x0057bf0a + side * 0x160);
+	if (frame <= 0 || frame > 6) return -1;
+	int o = *(int *)(spr + frame * 16 + 12);
+	if (o <= 0 || o >= 4096 || !mem_readable(spr + o, 1)) return -1;
+	return spr[o];
+}
+static int ab_field_w(void)   // the field's width in picture units (both battle pictures: 2 * the frame's width - the panel)
+{
+	return (battle_zoom_on() ? 2 * (GAME_W + g_extra) : 2 * g_showW) - 2 * (GAME_W - PANEL_X);
+}
+static void ab_report_log(void)
+{
+	int left[2][AB_KINDS], st[2] = { 0 }, lf[2] = { 0 };
+	ab_left(g_abLast, g_abT.me, left);
+	for (int s = 0; s < 2; s++) for (int k = 0; k < 7; k++) { st[s] += g_abT.startSum[s][k]; lf[s] += left[s][k]; }
+	char line[600];
+	int n = snprintf(line, sizeof line, "battle report: %lu:%02lu of battle; your army lost %d of %d men, the enemy %d of %d |",
+		g_abMs / 60000, g_abMs / 1000 % 60, st[0] - lf[0], st[0], st[1] - lf[1], st[1]);
+	for (int k = 0; k < AB_KINDS && n < (int)sizeof line - 80; k++)
+		if (g_abT.startSum[0][k] || g_abT.startSum[1][k])
+			n += snprintf(line + n, sizeof line - n, " %s %d/%d vs %d/%d,", kAbKind[k], g_abT.startSum[0][k] - left[0][k], g_abT.startSum[0][k],
+				g_abT.startSum[1][k] - left[1][k], g_abT.startSum[1][k]);
+	if (n > 0 && line[n - 1] == ',') line[n - 1] = 0;
+	logf_("%s (lost/start, yours vs the enemy's)", line);
+	if (g_blog) blog("%s (lost/start, yours vs the enemy's)", line);
+}
+static void ab_frame(void)
+{
+	if (!g_abBar && !g_abGauge && !g_abReport) return;
+	ab_view v;
+	memset(&v, 0, sizeof v);
+	v.col[0] = v.col[1] = -1;
+	int screen = SCREEN_ID, me = *(int *)0x0057c8cc;
+	if (!IN_BATTLE_NOW() || GAME_MODE != 3) {
+		// the report stays while the result scroll does; the game's Battle Master ratings (screen 46, mode 2) show
+		// the same losses by type and would be covered, so it goes with them
+		if (g_abReportUp && g_abReport && (screen == 43 || screen == 34)) {
+			v.report = 1;
+			memcpy(v.start, g_abT.startSum, sizeof v.start);
+			ab_left(g_abLast, g_abT.me, v.left);
+			v.secs = (int)(g_abMs / 1000);
+		}
+		else g_abOn = FALSE, g_abReportUp = FALSE;
+		ab_publish(&v);
+		return;
+	}
+	int step = *(int *)0x0057c998;
+	DWORD now = GetTickCount();
+	if (!g_abOn || step < g_abStep) {   // a new battle
+		g_abOn = TRUE; g_abHave = g_abReportDone = g_abReportUp = FALSE;
+		ab_track_reset(&g_abT, me);
+		g_abPrevN = 0; g_abMs = 0; g_abCol[0] = g_abCol[1] = -1; g_abLoggedN = -1; g_abClickGroup = -1;
+		g_abStep = step; g_abFrameT = now;
+	}
+	BOOL field = screen == 41 || screen == 42;
+	if (field && step > g_abStep) g_abMs += now - g_abFrameT;   // the battle's time: frames that ran steps
+	g_abFrameT = now; g_abStep = step;
+	if (field) {
+		ab_take(g_abLast, me);
+		ab_track_step(&g_abT, g_abLast);
+		g_abHave = TRUE;
+		if (g_abBar) {
+			v.bar = 1;
+			v.n = ab_cards(&g_abT, g_abLast, me, v.c, AB_MAX);
+			ab_flash(v.c, v.n, g_abPrev, g_abPrevN, now);
+			memcpy(g_abPrev, v.c, sizeof v.c); g_abPrevN = v.n;
+			BOOL flashing = FALSE;
+			for (int k = 0; k < v.n; k++) flashing |= ab_flashing(&v.c[k], now);
+			if (flashing) { InterlockedExchange(&g_forcePresent, 1); mark_dirty(); }   // (the flash fades between readings)
+			if (v.n != g_abLoggedN || ab_field_w() != g_abLoggedW) {   // where the cards are, in the game's coordinates (for tests and bug reports)
+				g_abLoggedN = v.n; g_abLoggedW = ab_field_w();
+				int fw = ab_field_w(), shown = ab_layout(fw, v.n, 0, NULL);
+				char s[400] = "";
+				for (int k = 0, o = 0; k < shown && o < (int)sizeof s - 40; k++) {
+					RECT r; ab_layout(fw, v.n, k, &r);
+					int gx = battle_zoom_on() ? r.left + PANEL_X - fw : r.left / 2 - g_off + g_showX;
+					int gw = battle_zoom_on() ? r.right - r.left : (r.right - r.left) / 2;
+					int gy = battle_zoom_on() ? (r.top + r.bottom) / 2 - 24 : (r.top + r.bottom) / 4;
+					o += snprintf(s + o, sizeof s - o, " g%d@%d..%d,%d", v.c[k].group, gx, gx + gw - 1, gy);
+				}
+				logf_("army bar: %d cards (%d shown), at game x..x,y:%s", v.n, shown, s);
+			}
+		}
+		if (g_abGauge) {
+			v.gauge = 1;
+			ab_side_men(g_abLast, me, v.men);
+			for (int s = 0; s < 2; s++) for (int k = 0; k < 7; k++) v.menStart[s] += g_abT.startSum[s][k];
+			if (g_abCol[0] < 0) g_abCol[0] = ab_side_colour(me);
+			if (g_abCol[1] < 0)
+				for (int i = 1; i < 0x51; i++) if (g_abLast[i].side && g_abLast[i].side != me) { g_abCol[1] = ab_side_colour(g_abLast[i].side); break; }
+			v.col[0] = g_abCol[0]; v.col[1] = g_abCol[1];
+		}
+	}
+	else if ((screen == 43 || screen == 34) && g_abHave && g_abReport) {   // the battle is over (the result scroll, its video playing: 34)
+		if (!g_abReportDone) {
+			// the figures as the battle ended, if the game still holds them (else the last reading on the field)
+			static ab_fig end[81];
+			ab_take(end, me);
+			BOOL any = FALSE;
+			for (int i = 1; i < 0x51; i++) any |= end[i].side != 0;
+			if (any) memcpy(g_abLast, end, sizeof end);
+			g_abReportDone = TRUE; g_abReportUp = TRUE;
+			ab_report_log();
+		}
+		if (g_abReportUp) {
+			v.report = 1;
+			memcpy(v.start, g_abT.startSum, sizeof v.start);
+			ab_left(g_abLast, me, v.left);
+			v.secs = (int)(g_abMs / 1000);
+		}
+	}
+	ab_publish(&v);
+}
+// The selection of group g, as the stored-selection keys make it (FUN_0043c910), and with jump, the view on its
+// first figure as they put it (the centre offsets as kCentreSites set them; the wheel zoom follows as h_group_key).
+static void ab_select(int g, int first, BOOL jump)
+{
+	unsigned me = (unsigned)*(int *)0x0057c8cc;
+	if (!IN_BATTLE_NOW() || !me) return;
+	((void (__cdecl *)(int, unsigned))0x00479473)(g, me);   // the group's figures as the player's mask (0x0053e930 + player * 10)
+	((void (__cdecl *)(unsigned))0x0047935b)(me);           // the mask on the figures
+	if (!*(int *)0x00553030) ((void (__cdecl *)(unsigned))0x00478987)(me);   // single player: the selected group
+	if (jump && first > 0 && first < 0x51 && FIG(first)[0x2c]) {
+		BATTLE_COL = FIG_S(first, 0x20) - *(BYTE *)0x0043ca29;
+		BATTLE_ROW = FIG_S(first, 0x22) - *(BYTE *)0x0043ca44;
+		g_wzJump = 0;
+		((void (__cdecl *)(void))0x0047ed34)();
+		if (g_wzJump == 1) wz_centre_on(g_wzJumpCol, g_wzJumpRow);
+		g_wzJump = -1;
+	}
+	*(int *)0x0053e9ac = jump ? 2 : 1;   // (the game's redraw request, as after its keys)
+	logf_("army bar: group %d selected%s (selected group now %d)", g, jump ? ", view moved there" : "", *(int *)0x0053e984);
+	if (g_blog) blog("army bar: group %d selected%s", g, jump ? ", view moved there" : "");
+}
+// A left press or release at picture point px, py (pw: the picture's width). TRUE: ours (the game doesn't get it).
+static BOOL ab_mouse(UINT msg, int px, int py, int pw)
+{
+	if (!g_abBar && !g_abReport) return FALSE;
+	if (msg == WM_LBUTTONUP) { BOOL eat = g_abEatUp; g_abEatUp = FALSE; return eat; }
+	if (msg != WM_LBUTTONDOWN) return FALSE;
+	if (g_abReportUp) { g_abReportUp = FALSE; InterlockedExchange(&g_forcePresent, 1); mark_dirty(); }   // a click closes it (and goes on to the game)
+	int screen = SCREEN_ID;
+	if (!g_abBar || !IN_BATTLE_NOW() || (screen != 41 && screen != 42) || g_menuOpen || pw <= 0) return FALSE;
+	ab_view v;
+	if (!ab_read(&v) || !v.bar) return FALSE;
+	int k = ab_hit(pw - 2 * (GAME_W - PANEL_X), v.n, px, py);
+	if (k < 0) return FALSE;
+	DWORD now = GetTickCount();
+	BOOL dbl = v.c[k].group == g_abClickGroup && now - g_abClickT <= GetDoubleClickTime();
+	ab_select(v.c[k].group, v.c[k].first, dbl);
+	g_abClickGroup = dbl ? -1 : v.c[k].group; g_abClickT = now;
+	g_abEatUp = TRUE;
+	InterlockedExchange(&g_forcePresent, 1); mark_dirty();
+	return TRUE;
+}
+// The battle picture's point under a window point / under a point in the game's coordinates (the test driver's).
+static BOOL ab_client_p(int x, int y, int *px, int *py, int *pw)
+{
+	if (!IN_BATTLE_NOW()) return FALSE;
+	RECT v;
+	view_rect(&v);
+	int vw = v.right - v.left, vh = v.bottom - v.top;
+	if (vw <= 0 || vh <= 0) return FALSE;
+	*pw = battle_zoom_on() ? 2 * (GAME_W + g_extra) : 2 * g_showW;
+	*px = MulDiv(x - v.left, *pw, vw); *py = MulDiv(y - v.top, 2 * GAME_H, vh);
+	return TRUE;
+}
+static BOOL ab_game_p(int gx, int gy, int *px, int *py, int *pw)
+{
+	if (!IN_BATTLE_NOW()) return FALSE;
+	if (battle_zoom_on()) {
+		if (gy < 24 || gx >= PANEL_X) return FALSE;   // (the top bar and the side panel are doubled: never a card)
+		*pw = 2 * (GAME_W + g_extra);
+		*px = gx - (PANEL_X - battle_map_w()); *py = gy + 24;
+		return TRUE;
+	}
+	*pw = 2 * g_showW;
+	*px = 2 * (gx + g_off - g_showX); *py = 2 * gy;
+	return TRUE;
+}
+
+// ---- the presenter: drawing into the picture (px, w x h; s picture pixels a unit). The rows each part covers go
+// through a GDI bitmap for the lettering.
+static HDC g_abDC;
+static HBITMAP g_abBmp;
+static DWORD *g_abDib;
+static int g_abDibW, g_abDibH;
+static struct { DWORD *save; size_t cap, used; int n, y0[3], rows[3]; size_t off[3]; } g_abUndo;
+typedef struct { DWORD *px; int w, s, y0, rows; } ab_cv;   // a band of the picture's rows (y0 .. y0 + rows), in g_abDib
+static BOOL ab_band(ab_cv *cv, DWORD *px, int w, int h, int s, int uy0, int uy1)
+{
+	int y0 = max(0, uy0 * s), y1 = min(h, uy1 * s);
+	if (y1 <= y0) return FALSE;
+	if (!g_abDC || w != g_abDibW || y1 - y0 > g_abDibH) {
+		if (g_abDC) { DeleteDC(g_abDC); DeleteObject(g_abBmp); g_abDC = NULL; }
+		int hh = max(y1 - y0, 160 * s);
+		BITMAPINFOHEADER bi = { sizeof bi, w, -hh, 1, 32, BI_RGB };
+		g_abBmp = CreateDIBSection(NULL, (BITMAPINFO *)&bi, DIB_RGB_COLORS, (void **)&g_abDib, NULL, 0);
+		if (!g_abBmp) return FALSE;
+		g_abDC = CreateCompatibleDC(NULL);
+		SelectObject(g_abDC, g_abBmp);
+		SetBkMode(g_abDC, TRANSPARENT);
+		g_abDibW = w; g_abDibH = hh;
+	}
+	GdiFlush();
+	memcpy(g_abDib, px + (size_t)y0 * w, (size_t)(y1 - y0) * w * 4);
+	cv->px = g_abDib; cv->w = w; cv->s = s; cv->y0 = y0; cv->rows = y1 - y0;
+	return TRUE;
+}
+static void ab_band_done(const ab_cv *cv, DWORD *px, BOOL keep)
+{
+	GdiFlush();
+	size_t n = (size_t)cv->rows * cv->w;
+	if (keep && g_abUndo.n < 3) {   // the rows as they were, to put back after the picture is shown
+		if (g_abUndo.used + n > g_abUndo.cap) {
+			DWORD *p = realloc(g_abUndo.save, (g_abUndo.used + n) * 4);
+			if (!p) return;   // (not drawn then: the picture stays as it was)
+			g_abUndo.save = p; g_abUndo.cap = g_abUndo.used + n;
+		}
+		memcpy(g_abUndo.save + g_abUndo.used, px + (size_t)cv->y0 * cv->w, n * 4);
+		g_abUndo.y0[g_abUndo.n] = cv->y0; g_abUndo.rows[g_abUndo.n] = cv->rows; g_abUndo.off[g_abUndo.n] = g_abUndo.used;
+		g_abUndo.n++; g_abUndo.used += n;
+	}
+	else if (keep) return;
+	memcpy(px + (size_t)cv->y0 * cv->w, cv->px, n * 4);
+}
+static void ab_undo(DWORD *px, int w)
+{
+	for (int i = g_abUndo.n - 1; i >= 0; i--)
+		memcpy(px + (size_t)g_abUndo.y0[i] * w, g_abUndo.save + g_abUndo.off[i], (size_t)g_abUndo.rows[i] * w * 4);
+	g_abUndo.n = 0; g_abUndo.used = 0;
+}
+// a rectangle in units, blended with colour c (0xRRGGBB) by a of 256
+static void ab_fill(const ab_cv *cv, int x0, int y0, int x1, int y1, DWORD c, int a)
+{
+	int s = cv->s;
+	x0 = max(0, x0 * s); x1 = min(cv->w, x1 * s);
+	y0 = max(0, y0 * s - cv->y0); y1 = min(cv->rows, y1 * s - cv->y0);
+	DWORD cr = c >> 16 & 255, cg = c >> 8 & 255, cb = c & 255;
+	for (int y = y0; y < y1; y++) {
+		DWORD *p = cv->px + (size_t)y * cv->w;
+		for (int x = x0; x < x1; x++) {
+			DWORD o = p[x];
+			if (a >= 256) { p[x] = c; continue; }
+			DWORD r = ((o >> 16 & 255) * (256 - a) + cr * a) >> 8, g = ((o >> 8 & 255) * (256 - a) + cg * a) >> 8, b = ((o & 255) * (256 - a) + cb * a) >> 8;
+			p[x] = r << 16 | g << 8 | b;
+		}
+	}
+}
+static void ab_frame_box(const ab_cv *cv, int x0, int y0, int x1, int y1, int t, DWORD c)
+{
+	ab_fill(cv, x0, y0, x1, y0 + t, c, 256); ab_fill(cv, x0, y1 - t, x1, y1, c, 256);
+	ab_fill(cv, x0, y0, x0 + t, y1, c, 256); ab_fill(cv, x1 - t, y0, x1, y1, c, 256);
+}
+static void ab_text(const ab_cv *cv, int x0, int y0, int x1, int y1, const char *t, DWORD c, int size, BOOL bold, UINT align)
+{
+	static HFONT fonts[2][40];
+	int px = size * cv->s;
+	if (px < 6 || px >= 40) return;
+	HFONT *f = &fonts[bold ? 1 : 0][px];
+	if (!*f) *f = CreateFontA(-px, 0, 0, 0, bold ? FW_BOLD : FW_NORMAL, 0, 0, 0, ANSI_CHARSET, 0, 0, ANTIALIASED_QUALITY, 0, "Georgia");
+	if (!*f) return;
+	SelectObject(g_abDC, *f);
+	SetTextColor(g_abDC, RGB(c >> 16 & 255, c >> 8 & 255, c & 255));
+	RECT r = { x0 * cv->s, y0 * cv->s - cv->y0, x1 * cv->s, y1 * cv->s - cv->y0 };
+	DrawTextA(g_abDC, t, -1, &r, align | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS);
+}
+static DWORD ab_side_rgb(int idx, int k)   // a side's colour from the palette shown (dark ones lightened)
+{
+	DWORD c = idx >= 0 && idx < 256 ? g_lut[idx] : (k ? 0xb03028 : 0xd0a030);
+	int lum = (int)((c >> 16 & 255) * 3 + (c >> 8 & 255) * 6 + (c & 255)) / 10;
+	return lum < 60 ? 0x707070 : c;
+}
+static DWORD ab_kind_rgb(int k)
+{
+	return k == 0 ? 0x8a7f6a : k == 1 || k == 5 ? 0x3f8a3a : k == 6 ? 0x3a5aa8 : k == 7 ? 0x7a4a8a : 0x9a6a2a;
+}
+static DWORD ab_state_rgb(int s) { return s == AB_FIGHTING ? 0xf06048 : s == AB_SHOOTING ? 0xf0d050 : s == AB_MOVING ? 0x90c8f0 : 0xa09880; }
+static void ab_draw_card(const ab_cv *cv, const ab_card *c, const RECT *r, DWORD now)
+{
+	int x0 = r->left, y0 = r->top, x1 = r->right, y1 = r->bottom;
+	ab_fill(cv, x0, y0, x1, y1, 0x18120c, 215);
+	if (ab_flashing(c, now)) ab_fill(cv, x0, y0, x1, y1, 0xd02818, 170 * (int)(AB_FLASH_MS - (now - c->flash)) / AB_FLASH_MS);
+	ab_frame_box(cv, x0, y0, x1, y1, c->sel ? 2 : 1, c->sel ? 0xf0c850 : 0x6a5a40);
+	ab_fill(cv, x0 + 4, y0 + 4, x0 + 26, y0 + 18, ab_kind_rgb(c->kind), 256);
+	ab_text(cv, x0 + 4, y0 + 4, x0 + 26, y0 + 18, kAbBadge[c->kind], 0xffffff, 10, TRUE, DT_CENTER);
+	char name[40];
+	snprintf(name, sizeof name, "%s%s", kAbKind[c->kind], c->mixed ? "+" : "");
+	ab_text(cv, x0 + 30, y0 + 3, x1 - 3, y0 + 19, name, 0xf0e0c0, 11, FALSE, DT_LEFT);
+	DWORD sc = ab_state_rgb(c->state);
+	ab_fill(cv, x0 + 6, y0 + 25, x0 + 12, y0 + 31, sc, 256);
+	ab_text(cv, x0 + 16, y0 + 21, x1 - 3, y0 + 35, kAbState[c->state], sc, 10, FALSE, DT_LEFT);
+	char men[32], pct[8];
+	if (c->kind == 7) snprintf(men, sizeof men, "%d engine%s", c->men, c->men == 1 ? "" : "s");
+	else snprintf(men, sizeof men, "%d men", c->men);
+	int fr = c->full > 0 ? c->men * 100 / c->full : 100;
+	snprintf(pct, sizeof pct, "%d%%", fr);
+	ab_text(cv, x0 + 5, y0 + 35, x1 - 4, y0 + 48, men, 0xffffff, 11, TRUE, DT_LEFT);
+	if (x1 - x0 >= 96) ab_text(cv, x0 + 5, y0 + 35, x1 - 5, y0 + 48, pct, 0xa09880, 10, FALSE, DT_RIGHT);
+	int bx0 = x0 + 5, bx1 = x1 - 5, bw = bx1 - bx0;
+	ab_fill(cv, bx0, y0 + 49, bx1, y0 + 54, 0x302820, 256);
+	ab_fill(cv, bx0, y0 + 49, bx0 + bw * fr / 100, y0 + 54, fr > 60 ? 0x68b848 : fr > 30 ? 0xd8b840 : 0xd84830, 256);
+}
+static void ab_draw(DWORD *px, int w, int h, int s, BOOL keep)
+{
+	g_abUndo.n = 0; g_abUndo.used = 0;
+	if ((!g_abBar && !g_abGauge && !g_abReport) || !px || s < 1 || g_menuOpen) return;
+	ab_view v;
+	if (!ab_read(&v) || (!v.bar && !v.gauge && !v.report)) return;
+	int fw = w / s - 2 * (GAME_W - PANEL_X);
+	if (fw < 300 || h / s < 2 * GAME_H) return;
+	DWORD now = GetTickCount();
+	ab_cv cv;
+	char t[64];
+	if (v.gauge && !menu_doubled() && v.menStart[0] + v.menStart[1] > 0 && ab_band(&cv, px, w, h, s, 48, 76)) {
+		int bw = min(fw / 2, 520), bx = (fw - bw) / 2, by = 57, tot = v.men[0] + v.men[1];
+		int w0 = tot ? (int)((long long)bw * v.men[0] / tot) : bw / 2;
+		ab_fill(&cv, bx - 112, 50, bx + bw + 112, 72, 0x18120c, 190);
+		ab_frame_box(&cv, bx - 112, 50, bx + bw + 112, 72, 1, 0x6a5a40);
+		ab_fill(&cv, bx, by, bx + w0, by + 8, ab_side_rgb(v.col[0], 0), 256);
+		ab_fill(&cv, bx + w0, by, bx + bw, by + 8, ab_side_rgb(v.col[1], 1), 256);
+		ab_fill(&cv, bx + bw / 2, by - 2, bx + bw / 2 + 1, by + 10, 0xf0e0c0, 200);   // even
+		snprintf(t, sizeof t, "Yours %d", v.men[0]);
+		ab_text(&cv, bx - 110, 51, bx - 6, 71, t, 0xf0e0c0, 12, TRUE, DT_RIGHT);
+		snprintf(t, sizeof t, "%d Enemy", v.men[1]);
+		ab_text(&cv, bx + bw + 6, 51, bx + bw + 110, 71, t, 0xf0e0c0, 12, TRUE, DT_LEFT);
+		ab_band_done(&cv, px, keep);
+	}
+	if (v.bar && v.n && ab_band(&cv, px, w, h, s, 2 * GAME_H - 8 - AB_CH, 2 * GAME_H)) {
+		int shown = ab_layout(fw, v.n, 0, NULL);
+		for (int k = 0; k < shown; k++) { RECT r; ab_layout(fw, v.n, k, &r); ab_draw_card(&cv, &v.c[k], &r, now); }
+		if (shown < v.n) {   // groups that don't fit
+			RECT r; ab_layout(fw, v.n, shown - 1, &r);
+			snprintf(t, sizeof t, "+%d", v.n - shown);
+			ab_fill(&cv, r.right - 24, r.top - 14, r.right, r.top, 0x18120c, 215);
+			ab_text(&cv, r.right - 24, r.top - 14, r.right, r.top, t, 0xf0e0c0, 10, TRUE, DT_CENTER);
+		}
+		ab_band_done(&cv, px, keep);
+	}
+	if (v.report) {
+		int rows = 0;
+		for (int k = 0; k < AB_KINDS; k++) rows += v.start[0][k] || v.start[1][k];
+		int W = 440, H = 30 + 18 + 18 + 16 * rows + 22 + 20;
+		int x0 = (fw - W) / 2, y0 = 48 + (2 * GAME_H - 48 - H) / 2;
+		// beside the game's result scroll when the field has room for it (its right edge: FUN_00423241's 464, shifted)
+		int sx, sy, spw;
+		if (ab_game_p(464 - battle_end_shift(), 100, &sx, &sy, &spw) && sx + 10 + W + 10 <= fw) x0 = sx + (fw - sx - W) / 2;
+		if (ab_band(&cv, px, w, h, s, y0, y0 + H)) {
+			ab_fill(&cv, x0, y0, x0 + W, y0 + H, 0x18120c, 225);
+			ab_frame_box(&cv, x0, y0, x0 + W, y0 + H, 2, 0xc8a050);
+			ab_text(&cv, x0, y0 + 6, x0 + W, y0 + 26, "Battle report", 0xf0d890, 16, TRUE, DT_CENTER);
+			snprintf(t, sizeof t, "%d:%02d of battle", v.secs / 60, v.secs % 60);
+			ab_text(&cv, x0, y0 + 27, x0 + W, y0 + 43, t, 0xa09880, 10, FALSE, DT_CENTER);
+			int y = y0 + 48, cs[4] = { x0 + 236, x0 + 296, x0 + 366, x0 + 426 };
+			ab_text(&cv, x0 + 180, y, x0 + 300, y + 16, "Your army", 0xf0e0c0, 11, TRUE, DT_CENTER);
+			ab_text(&cv, x0 + 310, y, x0 + 430, y + 16, "Enemy", 0xf0e0c0, 11, TRUE, DT_CENTER);
+			y += 16;
+			static const char *const head[4] = { "men", "lost", "men", "lost" };
+			for (int c = 0; c < 4; c++) ab_text(&cv, cs[c] - 56, y, cs[c], y + 14, head[c], 0xa09880, 10, FALSE, DT_RIGHT);
+			y += 16;
+			int tot[4] = { 0 };
+			for (int k = 0; k < AB_KINDS; k++) {
+				if (!v.start[0][k] && !v.start[1][k]) continue;
+				ab_text(&cv, x0 + 14, y, x0 + 176, y + 16, kAbKind[k], 0xf0e0c0, 11, FALSE, DT_LEFT);
+				int val[4] = { v.start[0][k], v.start[0][k] - v.left[0][k], v.start[1][k], v.start[1][k] - v.left[1][k] };
+				for (int c = 0; c < 4; c++) {
+					snprintf(t, sizeof t, "%d", val[c]);
+					if (v.start[c / 2][k]) ab_text(&cv, cs[c] - 56, y, cs[c], y + 16, t, c & 1 ? 0xf08060 : 0xf0e0c0, 11, FALSE, DT_RIGHT);
+					if (k < 7) tot[c] += val[c];
+				}
+				y += 16;
+			}
+			ab_fill(&cv, x0 + 12, y + 2, x0 + W - 12, y + 3, 0x6a5a40, 256);
+			y += 4;
+			ab_text(&cv, x0 + 14, y, x0 + 176, y + 18, "All men", 0xf0e0c0, 11, TRUE, DT_LEFT);
+			for (int c = 0; c < 4; c++) {
+				snprintf(t, sizeof t, "%d", tot[c]);
+				ab_text(&cv, cs[c] - 56, y, cs[c], y + 18, t, c & 1 ? 0xf08060 : 0xf0e0c0, 11, TRUE, DT_RIGHT);
+			}
+			ab_text(&cv, x0, y0 + H - 20, x0 + W, y0 + H - 4, "Click to close", 0xa09880, 10, FALSE, DT_CENTER);
+			ab_band_done(&cv, px, keep);
+		}
+	}
+}
+
 static void __cdecl h_fig_loop(void)
 {
 	int step = *(int *)0x0057c998;
@@ -15355,7 +15978,7 @@ static void install(void)
 	if (o_load_file && redirect(LOAD_FILE, sizeof kLoadPrologue, h_load_file)) logf_("file loader hooked");
 }
 
-// A wide path in the ANSI code page, only if every letter has its own byte (no "?", no best fit: "Ł" as
+// A wide path in the ANSI code page, only if every letter has its own byte (no "?", no best fit: "Å" as
 // "L" names another folder).
 static BOOL ansi_exact(const WCHAR *w, char *out, int size)
 {
