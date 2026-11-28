@@ -11534,13 +11534,16 @@ static BOOL engage_chase(int me);
 static BOOL g_fixEngage, g_chaseHookFailed;
 
 static void jam_check(int me);
+static BOOL mua_mine(int me);
+static BOOL mua_hold(int me);
 static void __cdecl h_chase(void)
 {
 	int me = FIG_CUR;
 	if (fix_on(g_fixEngage) && me > 0 && me < 0x51 && engage_chase(me)) return;   // walked back to its place
+	if (me > 0 && me < 0x51 && mua_hold(me)) return;   // MopUpArchers: an enemy in range, it stands and shoots
 	BYTE hadRoute = me > 0 && me < 0x51 ? FIG_B(me, 0x005545e4) : 1;   // (+0x164: it has a route)
 	if (fix_on(g_fixMopUp) && me > 0 && me < 0x51) chase_progress(me);
-	if (fix_on(g_fixMopUp) && me > 0 && me < 0x51) {
+	if (fix_on(g_fixMopUp) && me > 0 && me < 0x51 && !mua_mine(me)) {   // (MopUpArchers: archers don't hunt on after a kill)
 		int group = *(short *)(0x005545f8 + me * 0x1b0);
 		int target = FIG_B(me, 0x005545f4);
 		if (group >= 0 && *(BYTE *)(0x0056654a + group * 0x34) && target > 0 && target < 0x51 &&
@@ -13795,6 +13798,78 @@ static void chase_route_failed(int me)
 	if (g_blog && g_battleLog >= 1) blog("short wait fig %d at %d,%d: no route to target %d", me, x, y, t);
 }
 
+// Mop-Up keeps your archers shooting ([Game] MopUpArchers=1; 0, the default, is the game's own Mop-Up). Single
+// player only. Mop-Up (FUN_0047a76d) puts every unit of the side in the chase state 8, archers and crossbowmen too,
+// and the chase has no ranged check: they walked into melee and died (in one logged battle all 11 archers that went
+// in died after 15 shots, against 303 while standing). With it on, Mop-Up leaves the side's ranged units in the state
+// they were in (their group is still marked hunting, so the melee units in it go as before). A ranged unit of that
+// side in a hunting group stops chasing as soon as a live enemy is inside its range box (the box the game's own shot
+// pick FUN_004956cc uses: range +0x170 / 8 cells across and down) and stands (state 5), where the game's idle
+// handler shoots; an idle one with no enemy in range walks up again (checked every 16 steps), so it stays at range
+// and the battle still ends. Units on a wall stay put. Only the side Mop-Up was called for: the computer's own charge
+// (FUN_0048c8af, the same hunting flag) is left alone.
+static BOOL g_fixMopUpArchers;
+static unsigned g_muaSides;   // a bit for each side Mop-Up was called for in this battle (with the switch on)
+static BOOL g_muaEarly;       // Mop-Up was called since the last battle step (h_fig_loop clears it)
+typedef void (__cdecl *mopup_t)(unsigned);
+static mopup_t o_mopup;
+static void __cdecl h_mopup(unsigned side)
+{
+	if (!fix_on(g_fixMopUpArchers) || side < 1 || side > 31) { o_mopup(side); return; }
+	BYTE before[0x51];
+	for (int i = 1; i < 0x51; i++) before[i] = FIG(i)[0x31];
+	o_mopup(side);
+	g_muaSides |= 1u << side; g_muaEarly = TRUE;
+	int kept = 0;
+	for (int i = 1; i < 0x51; i++) {
+		BYTE *f = FIG(i);
+		if (f[0x2c] != side || !f[0x16a] || f[0x12] >= 7 || f[0x31] == before[i]) continue;
+		f[0x31] = before[i];
+		kept++;
+	}
+	if (g_blog && g_battleLog >= 1) blog("Mop-Up for side %d: %d ranged units kept their state (MopUpArchers)", side, kept);
+}
+// me is a ranged unit of a side that pressed Mop-Up, in a hunting group
+static BOOL mua_mine(int me)
+{
+	BYTE *f = FIG(me);
+	return fix_on(g_fixMopUpArchers) && f[0x2c] && f[0x2c] < 32 && (g_muaSides >> f[0x2c] & 1) && f[0x16a] && f[0x12] < 7 &&
+		group_hunting(FIG_S(me, 0x178));
+}
+// a live enemy inside me's range box (as FUN_004956cc: siege engines count for a ranged unit)
+static BOOL mua_in_range(int me)
+{
+	BYTE *f = FIG(me);
+	int r = FIG_S(me, 0x170) / 8, x = FIG_S(me, 0x20), y = FIG_S(me, 0x22);
+	for (int e = 1; e < 0x51; e++) {
+		BYTE *t = FIG(e);
+		if (!t[0x2c] || t[0x2c] == f[0x2c] || t[0x31] == 2) continue;
+		if (abs(FIG_S(e, 0x20) - x) <= r && abs(FIG_S(e, 0x22) - y) <= r) return TRUE;
+	}
+	return FALSE;
+}
+// From h_chase: a chasing ranged unit with an enemy in range stands (the game's idle handler shoots). TRUE: it stood,
+// the game's chase step is skipped.
+static BOOL mua_hold(int me)
+{
+	BYTE *f = FIG(me);
+	if (!f[0x2c] || f[0x31] != 8 || !mua_mine(me) || !mua_in_range(me)) return FALSE;
+	f[0x31] = 5; f[0x174] = 0; f[0x164] = 0;
+	if (g_blog && g_battleLog >= 1) blog("mop-up archer fig %d (side %d) at %d,%d: an enemy in range, stands and shoots", me, f[0x2c],
+		FIG_S(me, 0x20), FIG_S(me, 0x22));
+	return TRUE;
+}
+// From h_idle: an idle ranged unit with no enemy in range walks up (the chase, until mua_hold stops it).
+static void mua_advance(int me)
+{
+	BYTE *f = FIG(me);
+	if (!f[0x2c] || f[0x31] != 5 || (unsigned)(me + g_btick) % 16 || !mua_mine(me)) return;
+	int x = FIG_S(me, 0x20), y = FIG_S(me, 0x22);
+	if (x < 0 || x > 79 || y < 0 || y > 79 || BCELL(x, y)[4] != 0 || mua_in_range(me)) return;   // on a wall: stays
+	f[0x31] = 8; f[0x174] = 0; f[0x164] = 0;
+	if (g_blog && g_battleLog >= 1) blog("mop-up archer fig %d (side %d) at %d,%d: no enemy in range, walks up", me, f[0x2c], x, y);
+}
+
 // State 5 (idle): a melee unit in a Mop-Up group goes back to chasing.
 static void engage_idle(int me);
 static void archer_idle(int me);
@@ -13825,6 +13900,7 @@ static void __cdecl h_idle(void)
 		if (f[0x16a]) archer_idle(me);
 		else engage_idle(me);
 	}
+	mua_advance(me);
 }
 
 // FUN_00479e90(group, x, y, target, fire, formation) carries out an order. Called from your move/attack
@@ -16631,6 +16707,7 @@ static void battle_reset(void)
 	memset(g_jGoT, 0, sizeof g_jGoT); memset(g_jHoldB, 0, sizeof g_jHoldB); memset(g_jSwapOkUntil, 0, sizeof g_jSwapOkUntil);
 	memset(g_cSince, 0, sizeof g_cSince); memset(g_cAvoidUntil, 0, sizeof g_cAvoidUntil);
 	memset(g_cBest, 0, sizeof g_cBest); memset(g_cTarget, 0, sizeof g_cTarget); memset(g_cAvoid, 0, sizeof g_cAvoid);
+	if (!g_muaEarly) g_muaSides = 0;   // (a Mop-Up while the new battle was still paused, before its first step, counts)
 	g_gsOn = fix_on(g_fixGroupSpeed) && o_mover; g_cwOn = fix_on(g_fixChokeWait) && o_mover;
 	memset(g_gsEff, 0xff, sizeof g_gsEff); memset(g_gsMoveT, 0, sizeof g_gsMoveT);
 	memset(g_gsPX, 0xff, sizeof g_gsPX); memset(g_gsPY, 0xff, sizeof g_gsPY);
@@ -17248,6 +17325,7 @@ static void __cdecl h_fig_loop(void)
 	BOOL fresh = step < g_lastStep || g_lastStep < 0;
 	g_lastStep = step;
 	if (fresh) battle_reset();
+	g_muaEarly = FALSE;
 	if (g_battleLog && fresh) battle_start();
 	if (fresh) map_read();
 	if (g_testMopUp && g_remote) {
@@ -17966,6 +18044,12 @@ static void install_game_fixes(void)
 	g_fixAStar = GetPrivateProfileIntA("Game", "PathAStar", 1, g_iniPath) != 0;
 	g_fixGroupSpeed = GetPrivateProfileIntA("Game", "GroupSpeed", 1, g_iniPath) != 0;
 	g_fixChokeWait = GetPrivateProfileIntA("Game", "ChokeWait", 1, g_iniPath) != 0;
+	g_fixMopUpArchers = GetPrivateProfileIntA("Game", "MopUpArchers", 0, g_iniPath) != 0;
+	if (g_fixMopUpArchers) {   // (off: no hook, the game's own Mop-Up)
+		static const BYTE kMopUp[] = { 0x55, 0x8B, 0xEC, 0x83, 0xEC, 0x08 };   // push ebp; mov ebp,esp; sub esp,8
+		if (g_chaseHookFailed || !hook_code((BYTE *)0x0047a76d, kMopUp, sizeof kMopUp, h_mopup, &o_mopup)) g_fixMopUpArchers = FALSE;
+		logf_("Mop-Up keeps archers shooting %s", g_fixMopUpArchers ? "on" : "failed");
+	}
 	g_aiLevelSet = GetPrivateProfileIntA("Game", "BattleAI", 0, g_iniPath);
 	if (g_aiLevelSet < 0 || g_aiLevelSet >= AI_LEVELS) g_aiLevelSet = 0;
 	g_aiParts = GetPrivateProfileIntA("Debug", "AiParts", AI_ALL, g_iniPath);

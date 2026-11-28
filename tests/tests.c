@@ -95,6 +95,7 @@ static void t_reset(void)
 #include "t_controls.c"
 #include "t_armybar.c"
 #include "t_battlespeed.c"
+#include "t_mopuparchers.c"   /* (after t_hooks.c: its setting test installs the hooks) */
 
 __declspec(dllexport) int run_tests(const char *filter, void *gameLo, void *gameHi)
 {
