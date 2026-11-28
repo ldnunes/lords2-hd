@@ -18,10 +18,11 @@ static void t_bc_battle(BOOL modern)  // a single player battle on the field, th
 static int t_bc_orders, t_bc_og[8], t_bc_ox[8], t_bc_oy[8], t_bc_ot[8], t_bc_sounds, t_bc_selects, t_bc_recalls, t_bc_boxes;
 static int t_bc_boxFinal;
 static BYTE t_bc_boxFigs[0x51];      // the figures the game's box "finds"
+static int t_bc_of[8];
 static void __cdecl t_bc_order(int g, int x, int y, int target, int fire, int formation)
 {
-	(void)fire; (void)formation;
-	if (t_bc_orders < 8) { t_bc_og[t_bc_orders] = g; t_bc_ox[t_bc_orders] = x; t_bc_oy[t_bc_orders] = y; t_bc_ot[t_bc_orders] = target; }
+	(void)fire;
+	if (t_bc_orders < 8) { t_bc_og[t_bc_orders] = g; t_bc_ox[t_bc_orders] = x; t_bc_oy[t_bc_orders] = y; t_bc_ot[t_bc_orders] = target; t_bc_of[t_bc_orders] = formation; }
 	t_bc_orders++;
 }
 static void __cdecl t_bc_sound(int k) { (void)k; t_bc_sounds++; }
@@ -53,8 +54,9 @@ static BOOL t_bc_sel(int i) { return FIG(i)[0x09] == BC_SIDE && (FIG(i)[0x0a] & 
 static void t_bc_end(void)
 {
 	g_bcSet = g_bcOk = g_bcModern = g_bcInBattle = FALSE;
+	g_bcClickT = 0; g_bcViewW = g_bcViewH = 0; g_bcFigN = g_bcOrdN = g_bcMkN = 0; g_bcCopied = TRUE;
 	gp_order = (void *)0x00479e90; gp_select = (void *)0x00478987; gp_sound = (void *)0x00499cb1; gp_recall = NULL;
-	o_select = NULL; o_bc_box = NULL; o_click_order = o_right_click = NULL;
+	o_select = NULL; o_bc_box = NULL; o_click_order = o_right_click = NULL; o_bc_draw = NULL; o_bc_bar = NULL;
 	g_remote = FALSE; g_remoteMods = 0;
 }
 
@@ -70,10 +72,15 @@ TEST(controls_classic_is_the_default_and_modern_waits_for_the_next_battle)
 	CHECK(bc_modern());                           // the next one is Modern
 	g_bcSet = FALSE;
 	CHECK(bc_modern());                           // and stays so to its end
-	*(int *)0x00553030 = 1;
-	CHECK(!bc_modern());                          // multiplayer: Classic
+	*(int *)0x0057c8fc = 0; bc_sync();
+	g_bcSet = TRUE;
+	*(int *)0x00553030 = 1;                       // a multiplayer battle: Classic
+	*(int *)0x0057c8fc = 2;
+	CHECK(!bc_modern());
 	*(int *)0x00553030 = 0;
 	*(int *)0x0057c8fc = 0; bc_sync();
+	CHECK(bc_ini_modern("Modern") && bc_ini_modern(" modern ; x") && bc_ini_modern("1"));   // the ini's forms
+	CHECK(!bc_ini_modern("Classic") && !bc_ini_modern("0") && !bc_ini_modern("") && !bc_ini_modern("12"));
 	g_bcSet = TRUE; g_bcOk = FALSE;               // its hooks failed at start-up: Classic
 	*(int *)0x0057c8fc = 2;
 	CHECK(!bc_modern());
@@ -283,23 +290,153 @@ TEST(controls_modern_control_groups)
 	t_bc_end();
 }
 
-TEST(controls_modern_hooks_go_in)   // [Game] BattleControls=1: its hooks on the exe; Classic: none of them
+TEST(controls_modern_hooks_go_in)   // Modern's hooks go in on the exe whatever the ini says (a battle may be Modern)
 {
 	BOOL on;
-	char *log = t_install_with(0, "[Game]\r\nBattleControls=1\r\n", &on);
+	char *log = t_install_with(0, "[Game]\r\nBattleControls=Modern\r\n", &on);
 	if (!log) return;
 	CHECK_EQ(t_count_lines(log, "not hooked"), 0);
 	CHECK_EQ(t_count_lines(log, "battle controls Modern (single player battles)"), 1);
-	CHECK(g_bcSet && g_bcOk);
+	CHECK(g_bcSet && g_bcOk && g_bcMarksOk);
 	CHECK(o_bc_box != NULL && o_click_order != NULL && o_right_click != NULL && o_select != NULL);
+	CHECK(o_bc_draw != NULL && o_bc_bar != NULL);
 	free(log);
 	t_unmap_game();
-	log = t_install(0, &on);   // the shipped ini: Classic
+	log = t_install_with(0, "[Game]\r\nBattleControls=1\r\n", &on);   // (the first slice's form)
+	if (!log) return;
+	CHECK(g_bcSet);
+	free(log);
+	t_unmap_game();
+	log = t_install(0, &on);   // the shipped ini: Classic, the hooks in all the same
 	if (!log) return;
 	CHECK_EQ(t_count_lines(log, "battle controls Classic"), 1);
-	CHECK(!g_bcSet && o_bc_box == NULL && o_click_order == NULL && o_right_click == NULL);
+	CHECK(!g_bcSet && g_bcOk && o_bc_box != NULL && o_click_order != NULL && o_right_click != NULL);
 	free(log);
 	t_unmap_game();
+	t_bc_end();
+}
+
+TEST(controls_modern_h_and_v_reform_every_selected_group)
+{
+	t_bc_battle(TRUE);
+	t_bc_army();
+	GRP_S(5, 0x1e) = 11; GRP_S(5, 0x20) = 10; GRP_S(6, 0x1e) = 20; GRP_S(6, 0x20) = 10;   // where each stands
+	*(int *)0x0057a0cc = 0; *(int *)0x00553c6c = 0;
+	BYTE both[0x51] = { 0 }; both[5] = both[6] = 1;
+	bc_apply(both, TRUE);
+	CHECK(bc_char('h'));
+	REQUIRE(t_bc_orders == 2);
+	CHECK_EQ(t_bc_og[0], 5); CHECK_EQ(t_bc_ox[0], 11); CHECK_EQ(t_bc_oy[0], 10); CHECK_EQ(t_bc_of[0], 1);
+	CHECK_EQ(t_bc_og[1], 6); CHECK_EQ(t_bc_ox[1], 20); CHECK_EQ(t_bc_oy[1], 10); CHECK_EQ(t_bc_of[1], 1);
+	CHECK_EQ(t_bc_sounds, 1);
+	CHECK_EQ(*(int *)0x0059154c, 1);
+	for (int i = 1; i <= 5; i++) CHECK(t_bc_sel(i));   // still both selected
+	t_bc_orders = 0;
+	CHECK(bc_char('V'));
+	CHECK_EQ(t_bc_orders, 2); CHECK_EQ(t_bc_of[0], 2); CHECK_EQ(t_bc_of[1], 2);
+	CHECK(!bc_char('x'));                         // other letters: the game's
+	t_bc_orders = 0;
+	BYTE one[0x51] = { 0 }; one[5] = 1;
+	bc_apply(one, TRUE);
+	CHECK(!bc_char('h'));                         // one group: the game's own H
+	CHECK_EQ(t_bc_orders, 0);
+	t_bc_end();
+	t_bc_battle(FALSE);                           // Classic: the game's
+	t_bc_army();
+	bc_apply(both, TRUE);
+	CHECK(!bc_char('h'));
+	t_bc_end();
+}
+
+TEST(controls_modern_double_click_selects_that_kind_on_the_screen)
+{
+	t_bc_battle(TRUE);
+	t_bc_army();
+	FIG(4)[0x12] = FIG(5)[0x12] = 1;              // group 6: the same kind as 5's men
+	t_unit(7, BC_SIDE, 30, 12, 8); FIG(7)[0x12] = 3; GRP_B(8, 2) = 1;   // group 8: another kind
+	t_unit(8, BC_SIDE, 70, 70, 9); GRP_B(9, 2) = 1;                     // group 9: 5's kind, off the screen
+	g_bcViewC = 0; g_bcViewR = 0; g_bcViewW = 40; g_bcViewH = 30;
+	t_bc_boxFigs[2] = 1;
+	*(int *)0x00553f90 = 2;
+	h_bc_box(BC_SIDE, 1, 0, 0, 100, 100, 116, 116);   // a click on a man of 5
+	CHECK(t_bc_sel(1) && !t_bc_sel(4));
+	bc_press(FALSE);
+	h_bc_box(BC_SIDE, 1, 0, 0, 100, 100, 116, 116);   // and again at once
+	CHECK(t_bc_sel(1) && t_bc_sel(4) && t_bc_sel(5));
+	CHECK(!t_bc_sel(7));                          // not another kind
+	CHECK(!t_bc_sel(8));                          // nor off the screen
+	bc_press(FALSE);
+	h_bc_box(BC_SIDE, 1, 0, 0, 100, 100, 116, 116);   // a third click: one group again
+	CHECK(t_bc_sel(1) && !t_bc_sel(4));
+	t_bc_end();
+}
+
+TEST(controls_modern_f2_selects_the_whole_army_and_groups_form_up)
+{
+	t_bc_battle(TRUE);
+	t_bc_army();
+	g_fixGroupMove = TRUE;
+	memset(g_grSelected, 0, sizeof g_grSelected);
+	GRP_S(5, 0x14) = 0; GRP_S(6, 0x14) = 0; GRP_B(5, 0x01) = GRP_B(6, 0x01) = 1;
+	CHECK(bc_key(VK_F2, FALSE));
+	for (int i = 1; i <= 5; i++) CHECK(t_bc_sel(i));
+	CHECK(!t_bc_sel(6));                          // not the enemy
+	CHECK_EQ(t_bc_selects, 0);                    // two groups: no regroup ...
+	CHECK_EQ(GRP_S(5, 0x14), 20); CHECK_EQ(GRP_S(6, 0x14), 20);   // ... but each gets the re-form timer
+	CHECK(g_grSelected[5] && g_grSelected[6]);
+	CHECK(bc_key(VK_F2, TRUE));                   // (repeats: nothing more)
+	t_bc_end();
+	t_bc_battle(FALSE);
+	CHECK(!bc_key(VK_F2, FALSE));                 // Classic: the game's F2
+	g_fixGroupMove = FALSE;
+	t_bc_end();
+}
+
+TEST(controls_modern_marks_in_the_hd_layer)
+{
+	t_bc_battle(TRUE);
+	t_bc_army();
+	BYTE g5[0x51] = { 0 }; g5[5] = 1;
+	bc_apply(g5, TRUE);
+	FIG(6)[0x0a] |= BC_BIT;                       // (an enemy with the highlight too)
+	*(int *)0x004e657c = 3; *(int *)0x004e6580 = 4; *(int *)0x004e6558 = 10; *(int *)0x004e6554 = 24;
+	h_bc_draw();                                  // the battlefield's draw: the view noted
+	CHECK_EQ(g_bcViewC, 3); CHECK_EQ(g_bcBaseX, 10);
+	*(int *)0x00591524 = 100; *(int *)0x00591528 = 60;
+	h_bc_bar(2); h_bc_bar(6); h_bc_bar(4);         // a selected man of yours, the enemy, one not selected
+	REQUIRE(g_bcFigN == 1);
+	CHECK_EQ(g_bcFigX[0], 100 + *(int *)(0x004e4030 + (signed char)FIG(2)[0x18] * 0x88 + (signed char)FIG(2)[0x32] * 8));
+	g_bcCopied = TRUE; h_bc_draw();               // copied: the next draw starts a new list
+	CHECK_EQ(g_bcFigN, 0);
+	// a ring in the sprite layer, and the pixels as they were after it
+	DWORD *lay = calloc((size_t)4 * MAX_W * GAME_H, sizeof(DWORD)); BYTE *sh = calloc(MAX_W * GAME_H, 1), *va = calloc(MAX_W * GAME_H, 1);
+	BYTE *fb = calloc(640 * 480, 1);
+	REQUIRE(lay && sh && va && fb);
+	DWORD *l0 = g_sprLayer; BYTE *s0 = g_sprShadow, *v0 = g_sprValid;
+	g_sprLayer = lay; g_sprShadow = sh; g_sprValid = va;
+	PALETTEENTRY pe[256] = { { 0 } };
+	int hx = 200, hy = 103;                       // a pixel on the ring's front (its middle 200,100, 3 pixels down)
+	DWORD *q = lay + (size_t)(2 * hy) * (2 * MAX_W) + 2 * hx;
+	q[0] = 0x123456; va[hy * MAX_W + hx] = 1; sh[hy * MAX_W + hx] = 0;   // an HD pixel there
+	g_bcMkN = 0; g_bcMkBt = FALSE;
+	bc_ring(FALSE, fb, 640, 0, 0, 200, 100, 17, 7, TRUE, 0xf0d050, 0, 24, 478, 480, pe);
+	CHECK(g_bcMkN > 10);
+	CHECK(q[0] != 0x123456);                      // inked
+	int top = 0;                                  // the back half (behind his legs) left alone
+	for (int i = 0; i < g_bcMkN; i++) if (g_bcMkFy[i] < 98) top++;
+	CHECK_EQ(top, 0);
+	int fx0 = g_bcMkFx[0], fy0 = g_bcMkFy[0];
+	CHECK(fx0 != hx || fy0 != hy);
+	CHECK_EQ(va[fy0 * MAX_W + fx0], 1);
+	bc_marks_clear();
+	CHECK_EQ(q[0], 0x123456);                     // put back
+	CHECK_EQ(va[hy * MAX_W + hx], 1);
+	CHECK_EQ(va[fy0 * MAX_W + fx0], 0);           // (and the ones it made valid, invalid again)
+	g_sprLayer = l0; g_sprShadow = s0; g_sprValid = v0;
+	free(lay); free(sh); free(va); free(fb);
+	bc_mark_order(40, 30, TRUE);                  // an order's rings: one per group, a new order replaces them
+	bc_mark_order(41, 30, TRUE);
+	CHECK_EQ(g_bcOrdN, 2);
 	t_bc_end();
 }
 
