@@ -33,6 +33,10 @@ tests\run.ps1 -GameExe "D:\L2HD-test\Lords of the Realm II\Lords2.exe" -Integrat
   - Battles end at a wall-clock cut, so under load they reach different battle seconds: `-Logs <saved logs>
     -AtSec 150` summarises saved battle logs at one battle second, playing nothing. Compare two runs of the same
     battle second by second over the seconds both have, not by their last hash.
+  - A battle "second" in the log is 82 logic steps, not a second of real time: each hash line is stamped with its
+    step, and a `wall` line after it gives the real time those 82 steps took (the game speed slider and the battle
+    speed keys change it, never the hashes). `-AtMenu gamespeed:50` sets the game speed slider at the main menu,
+    `-Paused 'key:{ADD}'` presses keys while the battle is still paused, and `-Running 'wait:10','key:{ADD}'` once it runs.
 
 Set `L2HD_TOOLS` to the tools folder if llvm-mingw is not on PATH (as for `hd\build.ps1`). Output goes to
 `tests\out` (not in git). A failing run keeps its temp folder and prints where the patch's log of the run is.
@@ -48,6 +52,7 @@ Set `L2HD_TOOLS` to the tools folder if llvm-mingw is not on PATH (as for `hd\bu
 | `t_settings.c` | the code's defaults and the shipped ini; F10 changes saved and read back; the README's F10 table |
 | `t_input.c` | the scroll keys (WASD, arrow keys), A in battles, frame copy numbering, the half-drawn guard, moved windows, the battle wheel zoom, the county map zoom-out (the wheel, its switch, clicks on the zoomed-out map, an army selected on it) |
 | `t_hooks.c` | `install()` on a real Lords2.exe: every hook goes in (4:3 and widescreen); no NULL trampoline called |
+| `t_battlespeed.c` | the battle speed keys: the steps run at 0.5x, 1x, 2x and 3x, off in multiplayer and outside battles, the keys and their typed character, back to 1x after a battle, the note and its drawing, the test driver's keys, the setting |
 
 ## How it works
 

@@ -35,7 +35,10 @@ param(
     [string]$Tag = 'run',
     [string[]]$Ini = @(),  # extra Section.Key=Value settings for the run, e.g. Game.BattleAI=1
     [int]$AtSec = 0,       # summarise each battle at this battle second (0 = its end)
-    [string[]]$Logs = @()  # only summarise these saved battle logs (out\ai\*.txt), playing nothing
+    [string[]]$Logs = @(), # only summarise these saved battle logs (out\ai\*.txt), playing nothing
+    [string[]]$Paused = @(),  # extra driver steps while the battle is still paused (after the orders), e.g. key:{ADD}
+    [string[]]$Running = @(), # driver steps once the battle runs, before the -Secs wait, e.g. wait:20 key:{ADD}
+    [string[]]$AtMenu = @()   # driver steps at the main menu, e.g. gamespeed:50
 )
 $ErrorActionPreference = 'Stop'
 $out = "$PSScriptRoot\out\ai"
@@ -160,12 +163,13 @@ try {
         foreach ($s in $set) { $k, $v = $s -split '=', 2; $sec, $key = $k -split '\.', 2; [void][L2T.AiIni]::WritePrivateProfileString($sec, $key, $v, $iniPath) }
         Remove-Item "$Game\lords2hd-battle.txt", "$Game\lords2hd.log" -ErrorAction SilentlyContinue
         # Mop-Up while the battle is still paused, so it starts at the same step every run (you are side 1 in both roles)
-        $orders = switch ($p) { 'default' { $d.paused } 'stand' { @() } 'charge' { @('mopup:1') } }
-        $after = @()
+        $orders = @(switch ($p) { 'default' { $d.paused } 'stand' { @() } 'charge' { @('mopup:1') } }) + $Paused
+        $after = $Running
+        $start = $boot + $AtMenu
         if ($d.save) {   # campaign: main menu, load, the attack; the battle opens paused
-            $steps = $boot + @('wait:3') + $d.pre + @('wait:8') + $orders + @('wait:1', 'click:496,460') + $after + @("wait:$Secs")
+            $steps = $start + @('wait:3') + $d.pre + @('wait:8') + $orders + @('wait:1', 'click:496,460') + $after + @("wait:$Secs")
         } else {
-            $steps = $boot + @('wait:4', 'click:320,174', 'wait:6', 'click:431,226', 'wait:10') + $d.pre + @('wait:2') + $roleDefs[$r] + $oddDefs[$o] +
+            $steps = $start + @('wait:4', 'click:320,174', 'wait:6', 'click:431,226', 'wait:10') + $d.pre + @('wait:2') + $roleDefs[$r] + $oddDefs[$o] +
                 @('wait:2', 'click:605,446', 'wait:8') + $orders + @('wait:1', 'click:496,460') + $after + @("wait:$Secs")
         }
         & "$PSScriptRoot\..\hd\bgdrive.ps1" -Game $Game -Start -Stop @steps | Out-Null
