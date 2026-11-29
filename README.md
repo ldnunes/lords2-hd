@@ -31,6 +31,8 @@ Current version: **1.8.0** · [Download](https://github.com/skaldic/lords2-hd/re
   Adjusted from the art by AllYourBases and CaptainRoberts (see [NOTICE.md](NOTICE.md)).
 - The HD county map's roads are as bright as the original's, and the blue lord's shield in battles is blue
   (`BlueShield=0`: grey, as in the original).
+- **Drawing on the graphics card**: a new picture that comes late waits for one repeat of the last one
+  at most. Before, on screens above 60 Hz, only a few new pictures a second could reach the screen.
 - **Updates add new settings to your `lords2hd.ini`** and change nothing else in it, and the zip no
   longer has an ini that would replace yours.
 
@@ -223,8 +225,9 @@ game's own multiplayer desyncs. Every player needs the same `dplayx.dll`.
   run when every player has the same version of the patch; otherwise everyone plays the original rules.
   The battle fixes, the new battle movement and Enemy tactics stay off in multiplayer.
 - **Battle controls:** each player plays their own, Classic or Modern, unless the host sets
-  `HostBattleControls=Classic` or `Modern` in `lords2hd.ini` `[Game]`: then everyone plays that one. If any player doesn't have this same version of the patch, everyone plays Classic. An order
-  given while the battle is paused goes out when it runs again.
+  `HostBattleControls=Classic` or `Modern` in `lords2hd.ini` `[Game]`: then everyone plays that one.
+  If any player doesn't have this same version of the patch, everyone plays Classic. An order given
+  while the battle is paused goes out when it runs again.
 - **Multiplayer logs:** each multiplayer game writes a folder `lords2hd-mp\<date and time>\` in the
   game's folder from the moment a second player joins the lobby, with what's needed to debug the
   session: the logs (stamped with one session clock, so all players' logs line up) and a summary of the

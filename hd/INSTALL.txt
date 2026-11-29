@@ -82,6 +82,8 @@ NEW IN 1.8.0
   Darker Town Center; DarkTownCenter=0: the art as its artists made it). Adjusted from the art by
   AllYourBases and CaptainRoberts (see NOTICE.md)
 - The HD county map's roads are as bright as the original's; the blue lord's battle shield is blue (BlueShield=0: grey)
+- Drawing on the graphics card: a late new picture waits for one repeat of the last one at most
+  (before, screens above 60 Hz could get only a few new pictures a second)
 - Updates add their new settings to your lords2hd.ini and change nothing else in it (see UPDATING)
 
 NEW IN 1.7.0
