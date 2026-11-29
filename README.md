@@ -218,6 +218,8 @@ with the next battle. F9's Controls tab shows this list in the game.
 | 1-9 | Selects that key's groups; pressed twice, also moves the view there |
 | Arrow keys | Scroll the battlefield (W, A, S and D don't scroll in Modern battles) |
 
+A left click on the battle minimap moves the view there.
+
 A right click can go wrong when the game is running slowly. Classic doesn't have this problem.
 
 ## Game fixes
