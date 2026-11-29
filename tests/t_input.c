@@ -89,7 +89,7 @@ TEST(frame_copies_get_new_numbers_without_timing)
 }
 
 /* A new frame too late for the coming refresh lets the last picture have it, once. Up to 1.7.0 the test after that
- * refresh was the same one, so above 60 Hz the last picture could come again and again (a player at 74 Hz: "lag"). */
+ * refresh was the same one, so above 60 Hz the last picture could come again and again. */
 TEST(late_frame_gets_one_repeat_at_most)
 {
 	const double hz[] = { 60, 74, 75, 120, 144, 165, 240 };
@@ -113,7 +113,7 @@ TEST(late_frame_repeat_unchanged_at_60_hz)
 			CHECK_EQ(repeat_first(left, period, take, FALSE), left < take + SUBMIT_LEAD && left > 0);
 	CHECK(repeat_first(8, period, 6, FALSE));    // 8 ms left for a 6 ms picture and the hand-off: the last one again
 	CHECK(!repeat_first(12, period, 6, FALSE));  // time enough
-	CHECK(!repeat_first(13.4, 1000.0 / 74, 8.6, FALSE));   // (the player's 74 Hz, just after a refresh)
+	CHECK(!repeat_first(13.4, 1000.0 / 74, 8.6, FALSE));   // (74 Hz, just after a refresh)
 	CHECK(!repeat_first(5, 1000.0 / 144, 6, FALSE));       // 144 Hz: a refresh is never long enough
 }
 
