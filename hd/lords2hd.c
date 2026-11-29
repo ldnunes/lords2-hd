@@ -7230,6 +7230,18 @@ static BOOL present(void)
 // 1-4 ms before the refresh missed it, left the refresh empty and blocked the next present 4-8 ms.
 #define SUBMIT_LEAD 5.0  // ms: a new frame that can't be handed over this early gets a repeat first
 #define REPEAT_LEAD 7    // ms before the refresh: no new frame by then, the last picture again
+#define REFRESH_WAKE 1.0 // ms: the presenter may be back from the wait this long after a refresh
+// A new frame may come too late for the coming refresh (left ms away; period: ms between refreshes; take: ms a
+// new picture takes). TRUE: that refresh gets the last picture again, and the new one is drawn after it. Never
+// twice for one frame (waited: it has had its repeat), and not when a whole refresh is too short for a picture
+// anyway (waiting gains nothing). Up to 1.7.0 neither was checked: after the repeat the same test gave the same
+// answer, and g_presentEma only moves with new pictures. Above 60 Hz (at 74 Hz from 8.5 ms a picture, at 120 Hz
+// nearly always) almost only repeats reached the screen, with a few new pictures a second.
+static BOOL repeat_first(double left, double period, double take, BOOL waited)
+{
+	double need = take + SUBMIT_LEAD;
+	return !waited && left > 0 && left < need && need + REFRESH_WAKE < period;
+}
 // The wait for the next refresh after a picture: the display's vertical blank with the GPU path, the
 // compositor's next frame (DwmFlush) on the CPU path.
 static double g_lastVblank; // when the last refresh wait ended
@@ -7328,9 +7340,12 @@ static DWORD WINAPI presenter(void *unused)
 		}
 		// A new frame too late to be drawn before the coming refresh: that refresh gets the last
 		// picture again first (it would otherwise get nothing), and the new one goes to the next.
+		// (once for each new frame, also when the repeat couldn't be drawn: tried again and again, it could
+		// keep a core busy while the new picture never came)
 		if (repeatCap && dirty) {
-			double n1 = perf_now();
-			if (nextV - n1 < g_presentEma + SUBMIT_LEAD && nextV - n1 > 0 && g_perf.lastAny <= nextV - period) {
+			static BOOL waited; // the new frame has had its repeat
+			if (g_perf.lastAny <= nextV - period && repeat_first(nextV - perf_now(), period, g_presentEma, waited)) {
+				waited = TRUE;
 				perf_begin();
 				if (gpu_repeat()) {
 					perf_repeat(); if (g_timing) pace_wake(2);
@@ -7341,6 +7356,7 @@ static DWORD WINAPI presenter(void *unused)
 				SetEvent(g_dirtyEvent);           // wait would otherwise sleep to the next refresh's edge again)
 				continue;
 			}
+			waited = FALSE;
 		}
 		// Zoomed-out battle: nothing new on the screen surface since the last read (no copy from the game,
 		// same palette, not forced): no read. Woken by the game's small updates, the presenter re-read the

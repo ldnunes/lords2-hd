@@ -88,6 +88,35 @@ TEST(frame_copies_get_new_numbers_without_timing)
 	g_timing = t;
 }
 
+/* A new frame too late for the coming refresh lets the last picture have it, once. Up to 1.7.0 the test after that
+ * refresh was the same one, so above 60 Hz the last picture could come again and again (a player at 74 Hz: "lag"). */
+TEST(late_frame_gets_one_repeat_at_most)
+{
+	const double hz[] = { 60, 74, 75, 120, 144, 165, 240 };
+	for (int i = 0; i < 7; i++) {
+		double period = 1000.0 / hz[i];
+		for (double take = 0.5; take <= 10.0; take += 0.25) {   // (g_presentEma stays within 10 ms)
+			// it has waited for one refresh: drawn now, however little time is left
+			for (double left = 0.1; left < period; left += 0.1) CHECK(!repeat_first(left, period, take, TRUE));
+			// back from a refresh (up to REFRESH_WAKE late): drawn at once, as there won't be more time than now
+			for (double late = 0; late <= REFRESH_WAKE; late += 0.25) CHECK(!repeat_first(period - late, period, take, FALSE));
+		}
+	}
+}
+
+/* At 60 Hz, what the pacing was made for, the first decision is the one it always was. */
+TEST(late_frame_repeat_unchanged_at_60_hz)
+{
+	double period = 1000.0 / 60;
+	for (double take = 0.5; take <= 10.0; take += 0.25)
+		for (double left = -1; left < period; left += 0.1)
+			CHECK_EQ(repeat_first(left, period, take, FALSE), left < take + SUBMIT_LEAD && left > 0);
+	CHECK(repeat_first(8, period, 6, FALSE));    // 8 ms left for a 6 ms picture and the hand-off: the last one again
+	CHECK(!repeat_first(12, period, 6, FALSE));  // time enough
+	CHECK(!repeat_first(13.4, 1000.0 / 74, 8.6, FALSE));   // (the player's 74 Hz, just after a refresh)
+	CHECK(!repeat_first(5, 1000.0 / 144, 6, FALSE));       // 144 Hz: a refresh is never long enough
+}
+
 /* The half-drawn first picture of a zoomed battle is held only while entering the battle, and never long. */
 TEST(battle_half_drawn_hold_only_while_entering)
 {
