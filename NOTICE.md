@@ -61,6 +61,12 @@ uncapped resources, the resource multiplier, army size, scaled army icons, and u
 They are written anew in `hd/lords2hd.c`, following the places in the game and the rules the Mod
 Manager uses; none of its code is included.
 
+## open-lords2
+
+The bug fixed by `[Game] PathCountersFix` (the battle route search clears only part of its step counters)
+was found by the [open-lords2](https://github.com/brettins/open-lords2) project by brettins. The fix is
+written for this patch; none of that project's code is included.
+
 ## AMD FidelityFX Super Resolution 1
 
 The FSR upscaling (`[Display] Upscale=fsr`) is a port of the two passes of AMD FidelityFX Super
