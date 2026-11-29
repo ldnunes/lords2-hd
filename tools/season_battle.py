@@ -1,10 +1,11 @@
 # Seasonal battlefields, art draft: spring, autumn and winter versions of the battle tile sheets
 # (t32_bat1 the open field; t32_stn1/stn2 the stone castle, t32_wod1/wod2 the wooden castle: the
-# exe's sheet table at 0x4da550, loader FUN_004987b7). Only the 2x pixels change; the frame table and
-# the 1x indices stay byte for byte, so the game draws and stamps the tiles exactly as before.
-# The recolour is one pure colour -> colour function, the same for every sheet, with no per-tile
-# statistics and no filters: two pixels of one colour come out the same anywhere, so tiles still join
-# each other and the open field's grass matches the castles' grass.
+# exe's sheet table at 0x4da550, loader FUN_004987b7). Only the 2x pixels change: every frame's size and
+# 1x indices stay byte for byte, so the game draws and stamps the tiles exactly as before (in spring and
+# autumn the frame table too; winter's is longer, see below).
+# The grass, stone and roofs are recoloured by the pixel's own colour, so tiles still join each other and
+# the open field's grass matches the castles' grass. What looks further than one pixel (the winter's cast
+# shadows and evened-out snow, the banks and marsh) stays inside its own tile.
 # The patch already picks lords2hd\sprites\<sheet>_<season>.bin by the season (season_name in
 # hd\lords2hd.c) when Seasons is on, so DO NOT write these into a game's lords2hd\sprites folder
 # before the art is approved: they would show in campaign battles at once.
@@ -15,8 +16,8 @@
 # then the bare looks, with a short header after the frame table that also says how much is bare.
 # The colours come from measuring every lord's troops against the ground (CIELAB): half their outline is
 # near-black and a quarter steel or white cloth (L* about 78). On snow at L* 72 the pale parts melted into
-# it; on dark mud (L* 30) the dark troops do. So the snow is a softer, colder grey, L* about 62, and the
-# bare ground is frosty, L* about 50, and only ever a part of the field.
+# it; on dark mud (L* 30) the dark troops do. So the snow is a softer grey, L* 65 to 70 (medium 66), and
+# the bare ground is frosty, L* about 47, and only ever a part of the field.
 # usage: season_battle.py <lords2hd.pak or a folder of t32_*.bin> <out folder> [-winter light|medium|heavy] [-preview]
 #   writes <out>\<sheet>_<season>.bin for spring, autumn, winter; -winter: how much snow (default medium);
 #   -preview also writes <out>\preview\<sheet>.png: the sheet in summer | spring | autumn | winter | bare
@@ -31,9 +32,9 @@ SEASONS = ['spring', 'autumn', 'winter']
 # The winter looks: the snow's two colours (its shaded and its lit parts) and the share of the open ground
 # that is bare.
 WINTER = {
-    'light':  dict(cold=(0.505, 0.570, 0.655), white=(0.770, 0.835, 0.915), bare=0.34),
-    'medium': dict(cold=(0.515, 0.582, 0.670), white=(0.785, 0.852, 0.935), bare=0.22),
-    'heavy':  dict(cold=(0.565, 0.632, 0.720), white=(0.835, 0.895, 0.970), bare=0.10),
+    'light':  dict(cold=(0.518, 0.570, 0.643), white=(0.782, 0.835, 0.900), bare=0.34),
+    'medium': dict(cold=(0.530, 0.582, 0.655), white=(0.800, 0.852, 0.918), bare=0.22),
+    'heavy':  dict(cold=(0.580, 0.632, 0.706), white=(0.850, 0.895, 0.955), bare=0.10),
 }
 winter_look = WINTER['medium']
 
@@ -113,7 +114,9 @@ def cast_shadow_mask(v, green, leaf, dark=0.05):
     and scattered to be open ground (inside a shadow), which count as shadow"""
     from scipy import ndimage
     grass_all = (green > 0.5) & (leaf < 0.3)
-    grass = ndimage.binary_opening(grass_all, iterations=2)
+    n = 4   # past the tile's edge counts as more of the same: without this the opening took every tile's
+    # corners off the grass, and they showed as a grid of blue dots on the snow
+    grass = ndimage.binary_opening(np.pad(grass_all, n, mode='edge'), iterations=2)[n:-n, n:-n]
     specks = (grass_all & ~grass).astype(np.float32)
     blk = (v < dark) | (specks > 0)
     if not blk.any() or not grass.any(): return np.zeros(v.shape, np.float32), specks
