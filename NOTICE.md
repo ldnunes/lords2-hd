@@ -23,7 +23,9 @@ it. It will be taken down on request from the rights holders.
   and CaptainRoberts (the Town Center and the idle serfs by CaptainRoberts), shared with the community
   for this patch. The seasonal Town Center pictures were made with an AI image model from the game's
   own Town Center; the idle serfs are drawn by hand. The patch's tools fitted the
-  overlays to the base pictures. Like the rest of the art, it is meant only for use with a copy of
+  overlays to the base pictures. The `_dark` files (`[Display] DarkTownCenter`) are the same art with
+  its brightness and contrast adjusted by `tools/town_dark.py`, after a player's picture; nothing is
+  repainted, and the art is still AllYourBases' and CaptainRoberts'. Like the rest of the art, it is meant only for use with a copy of
   the game you own.
 - The videos' upscaled frames (`lords2hd.pak`, `videohd/`) are the game's own frames enlarged with
   Real-ESRGAN, blended half and half with the original frame and gently de-dithered.

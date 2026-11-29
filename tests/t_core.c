@@ -736,6 +736,68 @@ TEST(town_center_ground_pieces)
 	CHECK(!tc_ground("villani1_winter", 0));   // the iron mine's animation
 	CHECK(!tc_ground("villtops_winter", 0));
 	CHECK(!tc_ground("iconvill_winter", 0));
+	CHECK(tc_ground("vill_winter_dark", 0));   // the darker look's
+	CHECK(tc_ground("villani2_spring_dark", 41));
+	CHECK(!tc_ground("villani2_spring_dark", 15));
 	CHECK(!tc_ground("misc_cty.pl8", 1));      // the idle serf
 	CHECK(!tc_ground("", 0));
+}
+
+/* Which file a Town Center set comes from: [Display] Seasons and DarkTownCenter (sprite_set_bind, seasons_rebind). Each
+ * file here is one frame of 1x1 whose HD pixels say which file it is. */
+static void t_town_file(const char *name, BYTE mark)
+{
+	struct { int n, off; WORD w, h; BYTE idx, pad[3]; DWORD px[4]; } s = { 1, 8, 1, 1, 1, { 0 }, { mark, mark, mark, mark } };
+	char rel[64];
+	snprintf(rel, sizeof rel, "lords2hd\\sprites\\%s.bin", name);
+	CHECK(t_write(rel, &s, sizeof s));
+}
+static int t_town_bound(const void *buf) // the mark of the set the buffer holds (0 = none)
+{
+	for (int i = 0; i < MAX_SPRITE_SETS; i++)
+		if (g_spriteSets[i].buf == buf && g_spriteSets[i].data) return *(BYTE *)(g_spriteSets[i].data + 16);
+	return 0;
+}
+static int t_town_bind(const char *name, const void *buf) { sprites_loaded(name, buf); return t_town_bound(buf); }
+TEST(town_center_darker_look_files)
+{
+	static BYTE a, b, c;                        // three of the game's buffers: the picture, misc_cty, another file
+	BOOL wasTiles = g_hdTiles, wasSeasons = g_seasons, wasDark = g_darkTown;
+	int wasSeason = *(int *)0x0057c934;
+	g_hdTiles = TRUE;
+	t_town_file("vill", 1); t_town_file("vill_winter", 2); t_town_file("vill_winter_dark", 3);
+	t_town_file("vill_summer", 4);              // (summer's darker version is missing)
+	t_town_file("misc_cty", 5); t_town_file("misc_cty_seasonal", 6); t_town_file("misc_cty_seasonal_dark", 7);
+	t_town_file("panels", 8); t_town_file("panels_dark", 9);   // (not seasonal: never used)
+
+	*(int *)0x0057c934 = 4; g_seasons = TRUE; g_darkTown = FALSE;
+	CHECK_EQ(t_town_bind("VILL.PL8", &a), 2);   // off: as the artists made it
+	CHECK_EQ(t_town_bind("misc_cty.pl8", &b), 6);
+	CHECK_EQ(t_town_bind("panels.pl8", &c), 8);
+	g_darkTown = TRUE;
+	CHECK_EQ(t_town_bind("VILL.PL8", &a), 3);   // on, at the Town Center's next visit (its files are read again)
+	CHECK_EQ(t_town_bind("panels.pl8", &c), 8);
+	CHECK_EQ(t_town_bound(&b), 6);              // misc_cty stays loaded: the switch swaps it at once
+	seasons_rebind();
+	CHECK_EQ(t_town_bound(&b), 7);
+	*(int *)0x0057c934 = 2;
+	CHECK_EQ(t_town_bind("VILL.PL8", &a), 4);   // a missing darker file: the season's own
+
+	g_seasons = FALSE; seasons_rebind();        // Seasons off: the original, darker look on or not
+	*(int *)0x0057c934 = 4;
+	CHECK_EQ(t_town_bind("VILL.PL8", &a), 1);
+	CHECK_EQ(t_town_bound(&b), 5);
+	g_darkTown = FALSE; seasons_rebind();
+	CHECK_EQ(t_town_bound(&b), 5);
+	g_seasons = TRUE; seasons_rebind();
+	CHECK_EQ(t_town_bound(&b), 6);              // and back
+	g_darkTown = TRUE; seasons_rebind();
+	CHECK_EQ(t_town_bound(&b), 7);
+	g_darkTown = FALSE; seasons_rebind();
+	CHECK_EQ(t_town_bound(&b), 6);
+	CHECK_EQ(t_town_bind("VILL.PL8", &a), 2);
+
+	for (int i = 0; i < MAX_SPRITE_SETS; i++) if (g_spriteSets[i].buf == &a || g_spriteSets[i].buf == &b || g_spriteSets[i].buf == &c || g_spriteSets[i].data) sprite_set_free(i);
+	*(int *)0x0057c934 = wasSeason;
+	g_hdTiles = wasTiles; g_seasons = wasSeasons; g_darkTown = wasDark;
 }

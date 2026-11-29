@@ -117,6 +117,7 @@ TEST(settings_without_an_ini_are_the_documented_defaults)
 	CHECK_EQ(g_frameLimit, 120);
 	CHECK_EQ(g_statsOn, 0);
 	CHECK(!g_miniPop);
+	CHECK(g_seasons && !g_darkTown);            // the seasonal Town Center, as its artists made it
 	CHECK(g_blueShield);                        // the blue lord's battle shield is blue
 	CHECK_EQ(g_wheelZoom, 1);                   // the wheel zooms a battle's field, up to 2x
 	CHECK(g_countyZoom);                        // and the county map out
@@ -268,7 +269,7 @@ static int t_panel(int i)
 	case M_LETTERS: return g_letters;     case M_RESOUND: return g_resounded;   case M_RENDERER: return g_gpuWantedSet;
 	case M_FPS: return g_statsOn;         case M_MINIPOP: return g_miniPop;     case M_ARROWS: return g_arrowsOn;
 	case M_WHEEL: return g_wheelZoom;     case M_AI: return g_aiLevelSet;       case M_COUNTY: return g_countyZoom;
-	case M_SEASONS: return g_seasons;
+	case M_SEASONS: return g_seasons;     case M_DARKTOWN: return g_darkTown;
 	case M_ABAR: return g_abBar;          case M_AGAUGE: return g_abGauge;      case M_AREPORT: return g_abReport;
 	case M_BSKEYS: return g_bsKeys;       case M_BCTRL: return g_bcSet;         case M_ASTAR: return g_fixAStar;
 	case M_GSPEED: return g_fixGroupSpeed; case M_CHOKE: return g_fixChokeWait; case M_CATSTOP: return g_fixCatStop;
