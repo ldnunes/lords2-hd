@@ -41,6 +41,9 @@ Current version: **1.8.0** · [Download](https://github.com/skaldic/lords2-hd/re
   of the battlefield that HD art covers.
 - **Custom maps**: the county minimap no longer shows another map's shading over a custom map. A custom
   map's minimap is the game's own, enlarged.
+- **The game's own Full screen option** (on its Options scroll): turning it off now puts the game in a
+  window. Before, the window could stay black, at every later start too. The option now switches the
+  patch's own `Fullscreen` setting. By ldnunes.
 - **Updates add new settings to your `lords2hd.ini`** and change nothing else in it, and the zip no
   longer has an ini that would replace yours.
 
@@ -501,6 +504,7 @@ Better versions are welcome on the Discord.
   battle route search's bug behind `PathCountersFix`.
 - **AllYourBases** and **CaptainRoberts**, for the seasonal Town Center art; CaptainRoberts also for
   the new idle serfs.
+- **ldnunes**, for the fix to the game's own Full screen option.
 - The Discord community, for the bug reports and ideas behind this release (the minimap outlines
   among them).
 - The member of the GOG community who shared the disc-quality videos in the SMK_HIGH thread.

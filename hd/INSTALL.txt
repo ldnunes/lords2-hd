@@ -90,6 +90,9 @@ NEW IN 1.8.0
   (before, screens above 60 Hz could get only a few new pictures a second)
 - Drawing on the processor with FSR: zoomed-in battles run faster (FSR skips what the HD art covers)
 - Custom maps: the county minimap no longer shows another map's shading (it's the game's own, enlarged)
+- The game's own Full screen option (on its Options scroll): turning it off now puts the game in a
+  window (before, the window could stay black, at every later start too). It switches Fullscreen in
+  lords2hd.ini. By ldnunes
 - Updates add their new settings to your lords2hd.ini and change nothing else in it (see UPDATING)
 
 NEW IN 1.7.0
