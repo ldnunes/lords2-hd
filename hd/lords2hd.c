@@ -8051,6 +8051,8 @@ static void bc_sync(void);
 static BOOL bc_input(void);
 static BOOL bc_key(WPARAM vk, BOOL repeat);
 static void bc_press(BOOL right);
+static BOOL bc_button(UINT msg, int x, int y);
+static BOOL bc_waits(void);
 static void bc_list(char *s, int n);
 static BOOL bc_char(WPARAM ch);
 static LRESULT remote_message(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
@@ -8261,6 +8263,7 @@ static LRESULT remote_message(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 		if (!ab_game_p(fx, fy, &px, &py, &pw)) px = py = -1, pw = 0;
 		if (ab_mouse(n == 2 ? WM_LBUTTONDOWN : WM_LBUTTONUP, px, py, pw)) return 0;
 	}
+	if (bc_button(mouse[n], fx, fy)) return 0;   // Modern: A's click
 	{
 		static BOOL btnDown;
 		int btn = cycle_button_at(fx, fy);
@@ -8367,6 +8370,7 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 	}
 	if (msg == WM_KEYDOWN && bc_key(wp, (lp & 0x40000000) != 0)) return 0;   // Modern battle controls: Esc, 1-9, F2
 	if (msg == WM_CHAR && bc_char(wp)) return 0;                             // and its letters (WASD is off there)
+	if (msg == WM_LBUTTONDBLCLK && bc_waits()) msg = WM_LBUTTONDOWN;         // A's click soon after another: a press (the game has none for it)
 	if (msg == WM_LBUTTONDOWN || msg == WM_RBUTTONDOWN) bc_press(msg == WM_RBUTTONDOWN);
 	if (msg == WM_MOUSEWHEEL && (cz_wheel(wp, lp) || wz_wheel(wp, lp))) return 0;   // the county map or a battle's field: the wheel zoom
 	if (msg == WM_LBUTTONDOWN || msg == WM_LBUTTONUP) {   // the army bar's cards: theirs, not the game's (press and release)
@@ -8381,6 +8385,7 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 			client_to_game(&x, &y);
 			if (msg == WM_LBUTTONDOWN) g_fieldDrag = battle_zoom_on() && g_lastOnField;
 		}
+		if (bc_button(msg, x, y)) return 0;   // Modern: A's click
 		// the < > buttons on the name plate: theirs, not the game's
 		static BOOL btnDown;
 		int btn = cycle_button_at(x, y);
@@ -14245,6 +14250,9 @@ static BOOL g_bcDrag; static int g_bcDragX, g_bcDragY;   // the right button wen
 static DWORD g_bcClickT; static int g_bcClickType;       // the last click on a man of yours: when, his kind (a double click)
 #define BC_LINE_MIN 3                // a right drag at least this many cells long: the groups stand along it
 static BOOL g_bcArmed;        // A was pressed: the next click on the field is an attack-move
+static BOOL g_bcTook; static int g_bcTookX, g_bcTookY;   // its left press is ours (bc_button), at this point
+static int g_bcRight;         // the right button let go: 1 no frame has seen it yet, 2 nor has one, and A's click came after it
+#define BC_CLICK_PX (0x19 + 16)      // let go less than this from its press (in the game's px): a click, else a drag
 // Modern's letter keys (SC2's): A attack-move (then a click on the field), S stop, H hold, F hold fire on / off,
 // K skirmish on / off, L line and C column (the game's own H and V, which V still is), for every selected group.
 enum { BCA_NONE, BCA_ATTACK, BCA_STOP, BCA_HOLD, BCA_HOLDFIRE, BCA_SKIRMISH, BCA_LINE, BCA_COLUMN };
@@ -14278,6 +14286,7 @@ static void (__cdecl *gp_select)(unsigned) = (void *)0x00478987;
 static void (__cdecl *gp_sound)(int) = (void *)0x00499cb1;
 static void (__cdecl *gp_recall)(int);   // NULL: FUN_0043c910 through its camera hook (h_group_key)
 static void (__cdecl *gp_mask)(unsigned) = (void *)0x00479276;   // FUN_00479276(player): the selection mask from the figures
+static void (__cdecl *gp_hover)(void) = (void *)0x0047ed9b;      // FUN_0047ed9b: what is under the cursor (BC_ON_FIELD, BC_CELL_X ...)
 #define BC_MP (*(int *)0x00553030 != 0)
 
 // [Game] BattleControls: "Modern" (any case) or 1 is Modern; anything else, or nothing, Classic
@@ -14296,7 +14305,7 @@ static void bc_sync(void)
 	if (now && !g_bcInBattle) {
 		g_bcModern = bc_scheme();
 		g_bcLastKey = 0;
-		g_bcArmed = FALSE;
+		g_bcArmed = g_bcTook = FALSE; g_bcRight = 0;
 		mp_order_clear();   // no order of the last battle goes out in this one (here, not at the first step: orders
 		                    // given while the new battle is still paused at its start wait for it)
 		if (g_bcSet || g_bcModern) logf_("battle controls this battle: %s%s", g_bcModern ? "Modern" : !g_bcOk ? "Classic (Modern's hooks failed)" : "Classic",
@@ -14713,6 +14722,42 @@ static void bc_command(void)
 	bc_apply(after, FALSE);
 	bc_select_done((unsigned)me);
 }
+// A waits for its click: the next left press on the field is ours.
+static BOOL bc_waits(void) { return g_bcArmed && bc_input(); }
+// What is under x, y (as the game gets them in a mouse message, scaled as FUN_004b191e does), then back (bc_back).
+static void bc_look(int x, int y)
+{
+	int w = *(int *)0x004ea188 - *(int *)0x004ea180, h = *(int *)0x004ea18c - *(int *)0x004ea184;
+	*(int *)0x004e65fc = w ? x * (*(int *)0x004eb274 * 100 / w) / 100 : 0;
+	*(int *)0x004e65f4 = h ? y * (*(int *)0x004eac4c * 100 / h) / 100 : 0;
+	gp_hover();
+}
+static void bc_back(int cx, int cy) { *(int *)0x004e65fc = cx; *(int *)0x004e65f4 = cy; gp_hover(); }
+// A, then a left click: taken from the button messages, with the place and Shift as it was let go. The game reads the
+// mouse once a frame, the buttons with the cursor's latest place: in a late frame a click whose cursor had moved on
+// was a box (no attack-move) or went to the wrong cell, Shift pressed after it counted, and a press and its let-go
+// in one frame, or a double click's second press, weren't seen. x, y: the message's, as the game gets them.
+// TRUE: ours (the game doesn't get it).
+static BOOL bc_button(UINT msg, int x, int y)
+{
+	if (msg == WM_RBUTTONUP) { g_bcRight = 1; return FALSE; }
+	if (msg != WM_LBUTTONDOWN && msg != WM_LBUTTONUP) return FALSE;
+	BOOL took = g_bcTook, waits = bc_waits();
+	g_bcTook = FALSE;
+	if (msg == WM_LBUTTONDOWN ? !waits : !took) return FALSE;
+	if (!waits) { g_bcArmed = FALSE; return TRUE; }   // let go after Esc, another key or the battle's end: nothing
+	int cx = *(int *)0x004e65fc, cy = *(int *)0x004e65f4;
+	bc_look(x, y);
+	if (msg == WM_LBUTTONDOWN) { g_bcTook = BC_ON_FIELD != 0; g_bcTookX = x; g_bcTookY = y; }
+	else if (abs(x - g_bcTookX) < BC_CLICK_PX && abs(y - g_bcTookY) < BC_CLICK_PX && BC_ON_FIELD) {
+		if (g_bcRight == 1) g_bcRight = 2;   // a right click before it that no frame has seen: this replaces it
+		g_bcDrag = FALSE;   // (no right drag)
+		bc_command();
+	}
+	else g_bcArmed = FALSE;   // (a drag instead: no attack-move)
+	bc_back(cx, cy);
+	return msg == WM_LBUTTONUP || g_bcTook;
+}
 // Modern's letter keys (bc_letter), for every selected group. L / C (and V) are the game's H / V (FUN_0043c77a: its one
 // group re-forms where it stands, in a row or a column), each group where it stands; S, H, F, K are B2's orders; A waits
 // for a click on the field (bc_command). TRUE: taken (with nothing selected the game gets V, the rest do nothing).
@@ -14869,8 +14914,9 @@ typedef int (__cdecl *bc_int_t)(void);
 static bc_int_t o_click_order, o_right_click;
 static int __cdecl h_click_order(void)
 {
-	// A, then a left click let go. The game calls this every frame, and h_right_click only when this returns 0, so it
-	// returns 1 only for a click it took. A let-go goes to the box (FUN_0043bf07, then not here) or here, never both.
+	// A pressed while the left button was down (bc_button takes the other clicks), now let go. The game calls this
+	// every frame, and h_right_click only when this returns 0, so it returns 1 only for a click it took. A let-go goes
+	// to the box (FUN_0043bf07, then not here) or here, never both.
 	if (bc_modern() && g_bcArmed && BC_ON_FIELD && *(BYTE *)0x004e65d8) { g_bcDrag = FALSE; bc_command(); return 1; }   // (no right drag)
 	if (bc_modern() && BC_ON_FIELD && !BC_HOVER_SEL && !BC_HOVER && *(BYTE *)0x004e65d8 && BC_SEL_N && !*(int *)0x00553c6c) {
 		bc_deselect();
@@ -14883,6 +14929,11 @@ static int __cdecl h_click_order(void)
 static int __cdecl h_right_click(void)
 {
 	if (!bc_modern()) return o_right_click();
+	if (*(BYTE *)0x004e6900) {
+		BOOL old = g_bcRight == 2;   // let go before A's click, which replaced it (bc_button)
+		g_bcRight = 0;
+		if (old) { g_bcDrag = FALSE; return 1; }
+	}
 	if (*(BYTE *)0x004e6900 && BC_ON_FIELD) { bc_command(); g_bcDrag = FALSE; return 1; }
 	if (*(BYTE *)0x004e6900) g_bcDrag = FALSE;
 	BOOL left = *(BYTE *)0x004e6900 == 0 && *(BYTE *)0x004eafb4;

@@ -58,7 +58,7 @@ static void t_bc_end(void)
 	gp_order = (void *)0x00479e90; gp_select = (void *)0x00478987; gp_sound = (void *)0x00499cb1; gp_recall = NULL;
 	o_select = NULL; o_bc_box = NULL; o_click_order = o_right_click = NULL; o_bc_draw = NULL; o_bc_bar = NULL;
 	g_remote = FALSE; g_remoteMods = 0;
-	g_bcArmed = g_bcDrag = FALSE;
+	g_bcArmed = g_bcDrag = g_bcTook = FALSE; g_bcRight = 0;
 }
 
 TEST(controls_classic_is_the_default_and_modern_waits_for_the_next_battle)
@@ -466,6 +466,241 @@ TEST(controls_modern_attack_move_waits_for_its_click_and_right_clicks_still_work
 	t_bc_frame(TRUE, FALSE);
 	for (int i = 1; i <= 5; i++) CHECK(!t_bc_sel(i));
 	ord_reset();
+	o_order = keepOrder; g_ordOn = keepOn;
+	t_bc_end();
+}
+
+/* The game's own mouse: its window keeps the buttons and the cursor's last place (FUN_004b29be), and each frame reads
+ * them once (FUN_004b191e) and takes the left button as a box or a click (FUN_0043bf07), then the click and the right
+ * click (lords2_00420000.c). The messages of a late frame all come before it. */
+static int t_gmX0, t_gmY0, t_gmLeft;   // where the box started; the left button's messages the game got
+static LRESULT CALLBACK t_gm_proc(HWND h, UINT m, WPARAM w, LPARAM l)
+{
+	(void)h; (void)w;
+	BYTE *held = (BYTE *)0x004eabc2, *dbl = (BYTE *)0x004eada1;
+	if (m == WM_LBUTTONDOWN || m == WM_LBUTTONUP || m == WM_LBUTTONDBLCLK) t_gmLeft++;
+	switch (m) {
+	case WM_MOUSEMOVE: *(short *)0x004eabbe = (short)LOWORD(l); *(short *)0x004eabc0 = (short)HIWORD(l); break;
+	case WM_LBUTTONDOWN: *held |= 1; break;
+	case WM_LBUTTONUP: *held &= ~1; break;
+	case WM_LBUTTONDBLCLK: *dbl |= 1; break;
+	case WM_RBUTTONDOWN: *held |= 2; break;
+	case WM_RBUTTONUP: *held &= ~2; break;
+	}
+	return 0;
+}
+static void __cdecl t_gm_hover(void)   // FUN_0047ed9b: the field is 480 x 448 px from 0,24, the cells 32 px
+{
+	int x = *(int *)0x004e65fc, y = *(int *)0x004e65f4;
+	BC_TARGET = BC_FIRE = BC_HOVER_SEL = BC_HOVER = 0;
+	BC_ON_FIELD = x >= 0 && x < 480 && y >= 24 && y < 472;
+	if (BC_ON_FIELD) { BC_CELL_X = x / 32; BC_CELL_Y = (y - 24) / 32; }
+}
+static BOOL t_gm_box(void)   // FUN_0043bf07
+{
+	BYTE *state = (BYTE *)0x004eac50;
+	int x = *(int *)0x004e65fc, y = *(int *)0x004e65f4;
+	BOOL wide = abs(x - t_gmX0) >= 0x19 || abs(y - t_gmY0) >= 0x19;   // FUN_00479cf7 (no man under the cursor here)
+	if (*(BYTE *)0x004eafb4) {
+		if (!BC_ON_FIELD || *state == '*') return FALSE;
+		t_gmX0 = x; t_gmY0 = y; *state = '*';
+		return TRUE;
+	}
+	if (*state != '*') return FALSE;
+	if (*(BYTE *)0x004e65cc) {
+		if (wide) h_bc_box(BC_SIDE, 0, 0, 0, t_gmX0, t_gmY0, x, y);
+		return wide;
+	}
+	if (!*(BYTE *)0x004e65d8 && !*(BYTE *)0x004eabc5) return FALSE;
+	*state = ')';
+	if (wide) h_bc_box(BC_SIDE, 1, 0, 0, t_gmX0, t_gmY0, x, y);
+	return wide;
+}
+static void t_gm_frame(void)
+{
+	BYTE held = *(BYTE *)0x004eabc2, *left = (BYTE *)0x004e65cc, *right = (BYTE *)0x004e8780;
+	BYTE wasLeft = *left, wasRight = *right;
+	*(int *)0x004e65fc = *(short *)0x004eabbe; *(int *)0x004e65f4 = *(short *)0x004eabc0;
+	*left = held & 1; *right = (held & 2) != 0;
+	*(BYTE *)0x004eabc5 = *(BYTE *)0x004eada1 & 1; *(BYTE *)0x004eada1 = 0;
+	*(BYTE *)0x004eafb4 = !wasLeft && *left; *(BYTE *)0x004e65d8 = wasLeft && !*left;
+	*(BYTE *)0x004e6900 = wasRight && !*right;
+	t_gm_hover();
+	BC_SEL_N = 0;   // FUN_00481b9a
+	for (int i = 1; i < 0x51; i++) BC_SEL_N += t_bc_sel(i);
+	if (t_gm_box() || h_click_order()) return;
+	if (*(BYTE *)0x004eac50 == ')') h_right_click();
+	else if (*(BYTE *)0x004e6900) *(BYTE *)0x004eac50 = ')';
+}
+static BOOL t_gmReal;   // the messages: the player's (window_proc), else the test driver's (remote_message)
+static void t_gm_shift(BOOL down)
+{
+	BYTE keys[256];
+	GetKeyboardState(keys);   // (this thread's own)
+	keys[VK_SHIFT] = t_gmReal && down ? 0x80 : 0;
+	SetKeyboardState(keys);
+	g_remoteMods = !t_gmReal && down ? RMOD_SHIFT : 0;
+}
+static void t_gm_msg(UINT m, int x, int y)
+{
+	static const UINT driver[] = { 0, WM_MOUSEMOVE, WM_LBUTTONDOWN, WM_LBUTTONUP, 0, WM_RBUTTONDOWN, WM_RBUTTONUP };
+	if (t_gmReal) { window_proc(NULL, m, 0, MAKELPARAM(x, y)); return; }
+	for (UINT n = 1; n <= 6; n++) if (driver[n] == m) remote_message(NULL, WM_REMOTE + n, 0, MAKELPARAM(x, y));
+}
+static void t_gm_button(BOOL right, int x, int y)   // the cursor there, the button down and let go
+{
+	t_gm_msg(WM_MOUSEMOVE, x, y);
+	t_gm_msg(right ? WM_RBUTTONDOWN : WM_LBUTTONDOWN, x, y);
+	t_gm_msg(right ? WM_RBUTTONUP : WM_LBUTTONUP, x, y);
+}
+/* A fresh battle for each case: group 5 selected, the cursor at 400,300, a frame, then A. */
+static void t_gm_start(BOOL modern)
+{
+	t_gm_shift(FALSE);
+	t_bc_battle(modern);
+	t_bc_army();
+	ord_reset();
+	*(int *)0x004ea180 = *(int *)0x004ea184 = 0;
+	*(int *)0x004ea188 = *(int *)0x004eb274 = 640; *(int *)0x004ea18c = *(int *)0x004eac4c = 480;
+	*(BYTE *)0x004eabc2 = *(BYTE *)0x004eada1 = *(BYTE *)0x004e65cc = *(BYTE *)0x004e8780 = 0;
+	GRP_S(5, 0x1e) = 11; GRP_S(5, 0x20) = 10;
+	BYTE g5[0x51] = { 0 }; g5[5] = 1;
+	bc_apply(g5, TRUE);
+	o_click_order = o_right_click = t_bc_zero;
+	gp_hover = t_gm_hover;
+	g_remote = !t_gmReal;
+	t_gm_msg(WM_MOUSEMOVE, 400, 300);
+	t_gm_frame();
+	t_bc_orders = t_gmLeft = 0;
+	if (modern) CHECK(bc_char('a'));
+}
+static void t_gm_attack_at(int cx, int cy)   // group 5 attack-moves there, still selected; A is done
+{
+	int ax = -1, ay = -1;
+	CHECK(order_attacking(5, &ax, &ay));
+	CHECK_EQ(ax, cx); CHECK_EQ(ay, cy);
+	CHECK(!g_bcArmed); CHECK(t_bc_sel(1));
+}
+static void t_gm_late_clicks(void)
+{
+	/* a late frame: the click at 100,100 (cell 3,2), the cursor then on to 300,250 with Shift down */
+	t_gm_start(TRUE);
+	t_gm_msg(WM_MOUSEMOVE, 100, 100); t_gm_msg(WM_LBUTTONDOWN, 100, 100);
+	t_gm_frame();                                 // the press seen in one frame, the let-go and the rest in the next
+	t_gm_msg(WM_LBUTTONUP, 104, 102);
+	t_gm_shift(TRUE);
+	t_gm_msg(WM_MOUSEMOVE, 300, 250);
+	t_gm_frame();
+	t_gm_attack_at(3, 2);
+	CHECK_EQ(order_queued(5, NULL, NULL), 0);     // (Shift came after the click)
+	CHECK_EQ(*(int *)0x004e65fc, 300);            // the game's cursor is its own
+	t_gm_msg(WM_RBUTTONDOWN, 300, 250); t_gm_frame();
+	t_gm_msg(WM_RBUTTONUP, 300, 250); t_gm_frame();
+	CHECK_EQ(order_queued(5, NULL, NULL), 1);     // Shift + the right click: a waypoint
+	t_gm_shift(FALSE);
+
+	/* all of it between two frames, no frame seeing the button down */
+	t_gm_start(TRUE);
+	t_gm_button(FALSE, 100, 100);
+	CHECK_EQ(*(int *)0x004e65fc, 400);            // (the cursor of the last frame put back)
+	t_gm_msg(WM_MOUSEMOVE, 300, 250);
+	t_gm_frame(); t_gm_frame();
+	t_gm_attack_at(3, 2);
+	CHECK_EQ(t_gmLeft, 0);                        // the game got nothing of the click: no box, no deselect
+
+	/* Shift held as the button is let go, and not after it: an attack-move waypoint */
+	t_gm_start(TRUE);
+	CHECK(order_attack_move(5, 8, 8));
+	t_gm_shift(TRUE);
+	t_gm_button(FALSE, 100, 100);
+	t_gm_shift(FALSE);
+	t_gm_msg(WM_MOUSEMOVE, 300, 250);
+	t_gm_frame();
+	CHECK_EQ(order_queued(5, NULL, NULL), 1);
+	CHECK(!g_bcArmed);
+
+	/* a real drag, in one late frame or over two, and a let-go off the field: no attack-move, the selection stays */
+	for (int k = 0; k < 3; k++) {
+		t_gm_start(TRUE);
+		t_gm_msg(WM_MOUSEMOVE, 100, k == 2 ? 30 : 100);
+		t_gm_msg(WM_LBUTTONDOWN, 100, k == 2 ? 30 : 100);
+		if (k == 1) t_gm_frame();
+		if (k == 2) { t_gm_msg(WM_MOUSEMOVE, 100, 10); t_gm_msg(WM_LBUTTONUP, 100, 10); }   // (20 px, but the menu bar)
+		else { t_gm_msg(WM_MOUSEMOVE, 100 + BC_CLICK_PX, 100); t_gm_msg(WM_LBUTTONUP, 100 + BC_CLICK_PX, 100); }
+		t_gm_frame(); t_gm_frame();
+		CHECK(!order_attacking(5, NULL, NULL)); CHECK(!g_bcArmed); CHECK(t_bc_sel(1)); CHECK_EQ(t_bc_orders, 0);
+	}
+
+	/* Esc while the button is down: the let-go does nothing, and is no click for the game */
+	t_gm_start(TRUE);
+	t_gm_msg(WM_MOUSEMOVE, 100, 100); t_gm_msg(WM_LBUTTONDOWN, 100, 100);
+	CHECK(bc_key(VK_ESCAPE, FALSE));
+	t_gm_msg(WM_LBUTTONUP, 100, 100);
+	t_gm_frame();
+	CHECK(!order_attacking(5, NULL, NULL)); CHECK(t_bc_sel(1)); CHECK_EQ(t_gmLeft, 0);
+	/* the next left click is the game's again (on the ground it deselects) */
+	t_gm_msg(WM_LBUTTONDOWN, 100, 100); t_gm_frame();
+	t_gm_msg(WM_LBUTTONUP, 100, 100); t_gm_frame();
+	CHECK_EQ(t_gmLeft, 2); CHECK(!t_bc_sel(1));
+
+	/* a press off the field (the side panel) is the game's, and A still waits */
+	t_gm_start(TRUE);
+	t_gm_button(FALSE, 560, 300);
+	t_gm_frame();
+	CHECK_EQ(t_gmLeft, 2); CHECK(g_bcArmed);
+
+	/* a right click let go just before A's click, both before a late frame: the attack-move replaces it ... */
+	for (int after = 0; after < 2; after++) {
+		t_gm_start(TRUE);
+		g_bcArmed = FALSE;
+		t_gm_msg(WM_MOUSEMOVE, 200, 200); t_gm_msg(WM_RBUTTONDOWN, 200, 200); t_gm_frame();
+		t_gm_msg(WM_RBUTTONUP, 200, 200);
+		CHECK(bc_char('a'));
+		t_gm_button(FALSE, 100, 100);
+		t_gm_attack_at(3, 2);
+		if (after) t_gm_button(TRUE, 300, 250);   // ... but one after it is obeyed
+		t_gm_frame();
+		CHECK_EQ(t_bc_orders, after);
+		if (!after) {                             // and so is the next one
+			t_gm_attack_at(3, 2);
+			t_gm_msg(WM_RBUTTONDOWN, 300, 250); t_gm_frame();
+			t_gm_msg(WM_RBUTTONUP, 300, 250); t_gm_frame();
+			CHECK_EQ(t_bc_orders, 1);
+		}
+	}
+
+	/* Classic: the game gets every message */
+	t_gm_start(FALSE);
+	t_gm_button(FALSE, 100, 100);
+	CHECK_EQ(t_gmLeft, 2); CHECK(!g_bcTook);
+}
+TEST(controls_modern_attack_move_takes_its_click_as_made_in_a_late_frame)
+{
+	WNDPROC proc = g_gameProc;
+	order_t keepOrder = o_order;
+	BOOL keepOn = g_ordOn;
+	BYTE keys[256];
+	GetKeyboardState(keys);
+	g_gameProc = t_gm_proc;
+	o_order = t_order_stub; g_ordOn = TRUE;
+	for (int real = 0; real < 2; real++) {
+		t_gmReal = real;
+		t_gm_late_clicks();
+	}
+	/* a double click's second press (the player's window only): the game has no press for it */
+	t_gmReal = TRUE;
+	t_gm_start(TRUE);
+	t_gm_msg(WM_MOUSEMOVE, 100, 100); t_gm_msg(WM_LBUTTONDBLCLK, 100, 100); t_gm_msg(WM_LBUTTONUP, 100, 100);
+	t_gm_frame();
+	t_gm_attack_at(3, 2);
+	t_gm_start(TRUE);
+	g_bcArmed = FALSE;                            // without A it is the game's, as it was
+	t_gm_msg(WM_LBUTTONDBLCLK, 100, 100);
+	CHECK_EQ(t_gmLeft, 1); CHECK_EQ(*(BYTE *)0x004eada1, 1);
+	ord_reset();
+	SetKeyboardState(keys);
+	g_gameProc = proc;
+	gp_hover = (void *)0x0047ed9b;
 	o_order = keepOrder; g_ordOn = keepOn;
 	t_bc_end();
 }
