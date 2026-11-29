@@ -503,47 +503,6 @@ TEST(battle_double_same_picture_with_skip)
 	free(copy); free(s); free(v); free(skip); free(l); free(pic); free(a); free(b);
 }
 
-static volatile LONG t_nwBands[40], t_nwOther;
-static DWORD t_nwCaller;
-static void t_nw_job(int band, int me) { (void)me; InterlockedIncrement(&t_nwBands[band]); if (GetCurrentThreadId() != t_nwCaller) InterlockedIncrement(&t_nwOther); }
-static HANDLE t_nwHeld, t_nwFree;
-static DWORD WINAPI t_nw_hold(void *unused)
-{
-	(void)unused;
-	EnterCriticalSection(&g_poolLock);
-	SetEvent(t_nwHeld);
-	WaitForSingleObject(t_nwFree, 10000);
-	LeaveCriticalSection(&g_poolLock);
-	return 0;
-}
-TEST(pool_run_nowait_never_waits_for_busy_threads)
-{
-	t_nwCaller = GetCurrentThreadId();
-	memset((void *)t_nwBands, 0, sizeof t_nwBands);
-	pool_run_nowait(40, t_nw_job);          // free: as pool_run, every band once
-	int wrong = 0;
-	for (int i = 0; i < 40; i++) wrong += t_nwBands[i] != 1;
-	CHECK_EQ(wrong, 0);
-	t_nwHeld = CreateEventA(NULL, FALSE, FALSE, NULL);
-	t_nwFree = CreateEventA(NULL, FALSE, FALSE, NULL);
-	HANDLE th = CreateThread(NULL, 0, t_nw_hold, NULL, 0, NULL);
-	REQUIRE(t_nwHeld && t_nwFree && th);
-	REQUIRE(WaitForSingleObject(t_nwHeld, 5000) == WAIT_OBJECT_0);
-	memset((void *)t_nwBands, 0, sizeof t_nwBands);
-	t_nwOther = 0;
-	DWORD t0 = GetTickCount();
-	pool_run_nowait(40, t_nw_job);          // busy: back at once, every band done once, by the caller
-	CHECK(GetTickCount() - t0 < 3000);
-	wrong = 0;
-	for (int i = 0; i < 40; i++) wrong += t_nwBands[i] != 1;
-	CHECK_EQ(wrong, 0);
-	CHECK_EQ(t_nwOther, 0);
-	CHECK(WaitForSingleObject(th, 0) == WAIT_TIMEOUT);   // (the threads were busy all along)
-	SetEvent(t_nwFree);
-	WaitForSingleObject(th, 5000);
-	CloseHandle(th); CloseHandle(t_nwHeld); CloseHandle(t_nwFree);
-}
-
 TEST(colour_mixing)
 {
 	for (int i = 0; i < 1000; i++) {

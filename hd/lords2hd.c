@@ -638,14 +638,12 @@ static void pool_start(void)
 // Runs job over bands 0 .. bands-1 on all the threads; back when every band is done.
 // (from the presenter and, for the battle's stamps, the game thread: one at a time, g_poolLock)
 static CRITICAL_SECTION g_poolLock;
-static void pool_init(void)
+static void pool_run(int bands, void (*job)(int band, int me))
 {
 	static LONG init;
 	if (InterlockedCompareExchange(&init, 1, 0) == 0) { InitializeCriticalSection(&g_poolLock); InterlockedExchange(&init, 2); }
 	while (init != 2) Sleep(0);
-}
-static void pool_locked(int bands, void (*job)(int band, int me))   // (g_poolLock held)
-{
+	EnterCriticalSection(&g_poolLock);
 	pool_start();
 	g_cr.job = job;
 	g_cr.bands = bands;
@@ -654,24 +652,7 @@ static void pool_locked(int bands, void (*job)(int band, int me))   // (g_poolLo
 	for (int i = 0; i < helpers; i++) SetEvent(g_cr.go[i]);
 	cr_work(g_cr.threads - 1);
 	if (helpers) WaitForMultipleObjects(helpers, g_cr.idle, TRUE, INFINITE);
-}
-static void pool_run(int bands, void (*job)(int band, int me))
-{
-	pool_init();
-	EnterCriticalSection(&g_poolLock);
-	pool_locked(bands, job);
 	LeaveCriticalSection(&g_poolLock);
-}
-// As pool_run, but with the threads busy the caller does the whole job itself at once instead of waiting for
-// them (a job that doesn't use me).
-static void pool_run_nowait(int bands, void (*job)(int band, int me))
-{
-	pool_init();
-	if (TryEnterCriticalSection(&g_poolLock)) {
-		pool_locked(bands, job);
-		LeaveCriticalSection(&g_poolLock);
-	}
-	else for (int b = 0; b < bands; b++) job(b, 0);
 }
 // src (sw x sh, stride sstride pixels) -> dst (dw x dh, stride dstride), BGRX
 static BOOL resize_cr(const DWORD *src, int sw, int sh, int sstride, DWORD *dst, int dw, int dh, int dstride)
@@ -2335,8 +2316,6 @@ static void bt_flush_job(int band, int me)
 	for (int i = 0; i < g_btQN; i++) if (g_btQ[i].y < r1 && g_btQ[i].y + g_btQ[i].h > r0) bt_apply(&g_btQ[i], r0, r1);
 }
 static void pool_run(int bands, void (*job)(int band, int me));
-static void pool_run_nowait(int bands, void (*job)(int band, int me));
-static BOOL bt_published(void);
 static int g_btLastQN;          // Timing: stamps in the last flush
 static double g_frameGapMax;     // Timing: longest gap between game frames since the last scroll step
 static void bt_flush(void)
@@ -2345,10 +2324,7 @@ static void bt_flush(void)
 	if (!g_btQN) return;
 	// (marked at queue time too, but a copy to the screen in between would have cleared the marks)
 	for (int i = 0; i < g_btQN; i++) rows_dirty(g_btDirty, g_btQ[i].y, g_btQ[i].y + g_btQ[i].h);
-	// The game's own drawing doesn't wait for the picture being built: the game runs at most one battle step
-	// a frame, so every wait here slowed the battle itself. (Pictures are built from the published layers,
-	// not the ones stamped here; before the first copy they read these, so it waits as before.)
-	if (g_btLayer && g_back) (bt_published() ? pool_run_nowait : pool_run)((g_frameH + BT_FLUSH_BAND - 1) / BT_FLUSH_BAND, bt_flush_job);
+	if (g_btLayer && g_back) pool_run((g_frameH + BT_FLUSH_BAND - 1) / BT_FLUSH_BAND, bt_flush_job);
 	g_btQN = 0;
 }
 static void bt_queue(const BYTE *idx, const DWORD *hd, int x, int y, int w, int h)
@@ -3778,7 +3754,6 @@ static void tile_overlay(const PALETTEENTRY *pal, int sx, int sw)
 // draws them again, while the screen still shows the finished frame - every troop blinked between
 // the HD and the original sprite. Rows are copied over with the frame, under g_lock.
 static DWORD *g_btLayerS;
-static BOOL bt_published(void) { return g_btLayerS != NULL; }
 static BYTE *g_btShadowS, *g_btValidS;
 
 // The same for the HD sprites of the map and the screens (dialogs, scrolls, the side panel): while
