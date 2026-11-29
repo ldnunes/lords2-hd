@@ -49,7 +49,7 @@ Set `L2HD_TOOLS` to the tools folder if llvm-mingw is not on PATH (as for `hd\bu
 | File | What |
 |---|---|
 | `t_core.c` | the memory guard, the art pack, the upscalers, HD video frames, WAV files and the music cut, CRC-32 |
-| `t_battle.c` | walking distances, Mop-Up, engagement, archers, group routes, the jitter fixes, reading the field's crossings, the battle minimap, the F10 Battles switches |
+| `t_battle.c` | walking distances, Mop-Up, engagement, archers, group routes, the jitter fixes, reading the field's crossings, the battle minimap, soft shadows (a troop's shadow against the dark parts of its figure), the winter battlefields' bare ground, the F10 Battles switches |
 | `t_ai.c` | the battle log's computer AI lines (each group's decisions, the archers' cover count); enemy tactics on Hard: the steady mode, the archers, soldiers helping attacked archers, the melee advancing smoothly and charging together, the crossing assault (parking, the archers' place, the storm, waiting at a jam), soldiers stepping out of burning oil (sieges too); on Legendary: the unit counters, target picks, advancing under fire, regrouping, the archers' target |
 | `t_orders.c` | the new battle orders in the order's facing byte: never passed to the game as a formation, stop, hold (no chasing), attack-move (melee charges what it meets, archers stop to shoot), the queue, skirmish, hold fire, a plain order ending them, the multiplayer send (only when every PC runs this DLL), `[Debug] TestOrder`, and nothing changed without them |
 | `t_campaign.c` | the wheat, castle cap and besieged castle fixes; the county minimap's HD picture only on the map it was made from |

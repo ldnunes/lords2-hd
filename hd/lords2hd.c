@@ -184,6 +184,8 @@ static volatile LONG g_statsOn; // [Debug] Stats / Ctrl+F10: the frame-timing ov
 static BOOL g_darkTown = TRUE; // [Display] DarkTownCenter: the seasonal Town Center art's darker version (<seasonal file>_dark; sprite_set_bind)
 static BOOL g_miniPop; // [Display] MinimapPop: battle minimap troops outlined (minimap_dots_paint)
 static BOOL g_seasons = TRUE; // [Display] Seasons: the Town Center's picture follows the season (season_name)
+static BOOL g_softShadows;    // [Display] SoftShadows: battle troops' shadows darken the ground instead of being black (shade_px)
+static int g_testSeason;      // [Debug] TestSeason=1..4: season_name answers this season (to test seasonal art in custom battles)
 static int g_wheelZoom = 1;     // [Display] WheelZoom: the wheel zooms a zoomed-out battle's field in and out (wz_wheel): 0 off,
                                 // 1 up to 2x (the game's normal size), 2 up to 4x
 static BOOL g_countyZoom = TRUE; // [Display] CountyZoom: the wheel shows the county map zoomed out (cz_draw)
@@ -270,6 +272,8 @@ static void read_settings(void)
 	g_countyZoom = GetPrivateProfileIntA("Display", "CountyZoom", 1, g_iniPath) != 0;
 	g_czCheckAll = GetPrivateProfileIntA("Debug", "CountyZoomCheck", 0, g_iniPath) != 0;
 	g_seasons = GetPrivateProfileIntA("Display", "Seasons", 1, g_iniPath) != 0;
+	g_softShadows = GetPrivateProfileIntA("Display", "SoftShadows", 0, g_iniPath) != 0;
+	g_testSeason = max(0, min(4, (int)GetPrivateProfileIntA("Debug", "TestSeason", 0, g_iniPath)));
 	g_perfLogOn = GetPrivateProfileIntA("Debug", "PerfLog", 0, g_iniPath) != 0;
 	g_frameLimit = GetPrivateProfileIntA("Display", "FrameLimit", 120, g_iniPath);
 	if (g_frameLimit < 0) g_frameLimit = 0;
@@ -2190,7 +2194,8 @@ static void stamp_tile(const BYTE *buf, int index, int x, int y)
 #define MAX_SPRITE_SETS 64
 #define SPRITE_SPARE (64 << 20)
 // pal: the palette the 2x art was made with (lords2hd\sprites\<file>.pal, else Base01.256), 6-bit.
-static struct { const BYTE *buf; BYTE *data; BYTE pal[768]; char name[40]; long bytes; DWORD used; } g_spriteSets[MAX_SPRITE_SETS];
+// shadow: the troops' frames' shadow maps made so far (frame_shadow), as many pointers as frames; NULL: none yet.
+static struct { const BYTE *buf; BYTE *data; BYTE pal[768]; char name[40]; long bytes; DWORD used; BYTE **shadow; } g_spriteSets[MAX_SPRITE_SETS];
 
 static void read_palette(const char *path, BYTE *pal)
 {
@@ -2199,8 +2204,13 @@ static void read_palette(const char *path, BYTE *pal)
 	if (f) afclose(f);
 }
 
+static void gp_forget(const BYTE *data);
 static void sprite_set_free(int i)
 {
+	gp_forget(g_spriteSets[i].data);
+	if (g_spriteSets[i].shadow) for (int k = 0; k < *(const int *)g_spriteSets[i].data; k++) free(g_spriteSets[i].shadow[k]);
+	free(g_spriteSets[i].shadow);
+	g_spriteSets[i].shadow = NULL;
 	free(g_spriteSets[i].data);
 	g_spriteSets[i].data = NULL;
 	g_spriteSets[i].buf = NULL;
@@ -2245,7 +2255,7 @@ static const char *season_name(void)
 {
 	static const char *names[] = { "spring", "summer", "autumn", "winter" };
 	if (!g_seasons) return NULL;
-	int s = *(const int *)0x0057c934;
+	int s = g_testSeason ? g_testSeason : *(const int *)0x0057c934;
 	return s >= 1 && s <= 4 ? names[s - 1] : NULL;
 }
 
@@ -2358,7 +2368,182 @@ static void seasons_rebind(void)
 // finished frame instead of the frame as it stood then, which gives the same layer: a pixel drawn
 // over later fails the check, and its new owner stamps it. A scroll redraws ~1500 cells: stamped one
 // by one they took ~9 ms of every game frame and the battle ran 30% slow.
-typedef struct { const BYTE *idx; const DWORD *hd; int x, y, w, h; } bt_job; // idx NULL: clear w x h
+// Soft shadows ([Display] SoftShadows): in a zoomed battle a troop's shadow (palette index 63, near-black in every
+// unit sheet) darkens the HD ground under it instead of covering it in black, tinted by the season:
+// blue-grey on snow, warmer in autumn. The shadow's edge is drawn in other dark entries, partly the shadow
+// over summer grass baked into the art (59-61 near-black greys, 116/176/177 dark greens: the pixels that
+// border the 63s in the unit sheets), which showed as a green-black rim on snow: they count as shadow too.
+// Only a shadow pixel that touches transparency or more shadow on 3 sides counts, so small dark spots and
+// outlines inside a figure stay solid. The inner pixels of a bigger dark part (a hood, a belt, the inside of
+// a shield) pass that too, and the ground showed through it, pale on snow: so a patch of such pixels with the
+// figure all round it, nowhere touching transparency or the frame's edge, is part of the figure and stays
+// solid (shadow_map). The shadow seen through a closed gap (between the legs, in a catapult's frame) stays
+// black with it, as without soft shadows. One that touches such a shadow pixel and is near-black in all its
+// HD pixels joins it (a notch or a thin bridge between figure and shadow). The HD art's shadow also runs
+// a little past the 1x mask, into the figure pixels next to it: their near-black HD pixels on the side
+// facing a shadow pixel darken the ground too (troop_shade; a figure pixel brighter than that never does).
+// Over 25 unit sheets this took away about 3/4 of the dark specks left round the shadows.
+// In winter the 1995 art's anti-aliasing against grass shows too: a few olive entries (105, 231, 232, 234,
+// 237-239) on the figures' outer edge, ~20 pixels a figure, a summer-green halo on the snow. Such an edge
+// pixel (open on one side, not a 1-pixel line, next to the figure proper) shows the ground under it instead.
+// The ground under a shadow: during a battlefield redraw every stamp is checked against the finished frame
+// (bt_flush), where the troop already covers its cell's ground, so the ground's stamp fails exactly there.
+// With soft shadows a ground stamp also writes its HD pixels where the frame no longer shows it (and no
+// valid pixel is there), marking them in g_btGnd (1: "the layer holds this cell's ground here"). A troop's
+// shadow pixel darkens such ground once (mark 2); a pixel already darkened is left so, so a troop standing
+// still never darkens the same ground twice. A figure pixel with part of it darkened ground is mark 3: a
+// later stamp of it redraws only its figure part. Anything else stamped there takes the mark away; the
+// cell's next redraw clears it with the rest.
+#define SHADOW_IDX 63
+static const BYTE g_shadowIdx[256] = { [59] = 1, [60] = 1, [61] = 1, [63] = 1, [116] = 1, [176] = 1, [177] = 1 };
+enum { BT_OTHER, BT_GROUND, BT_TROOP }; // what a stamp is, for soft shadows (stamp_kind)
+static int g_shMul[3]; // b, g, r of 256, for the troops being stamped (stamp_kind)
+static BOOL g_shHalo;  // winter: the troops' olive edge pixels show the ground (troop_shade)
+static const BYTE g_haloIdx[256] = { [105] = 1, [231] = 1, [232] = 1, [234] = 1, [237] = 1, [238] = 1, [239] = 1 };
+static BYTE *g_btGnd;  // per frame pixel, with soft shadows: 1 the battle layer holds the ground there, 2 that ground darkened, 3 partly
+static int stamp_kind(const char *setName)
+{
+	// (only the zoomed battle has the HD ground under the troops to darken: the normal view's ground is the
+	// game's own, so a shadow there would darken whatever HD pixel was left, a stale figure)
+	if (!g_softShadows || !IN_BATTLE_NOW() || g_ownScroll || !battle_zoom_on()) return BT_OTHER;
+	if (!_strnicmp(setName, "t32_", 4)) return BT_GROUND;
+	if (_strnicmp(setName, "a2", 2) && _strnicmp(setName, "engine", 6) && _strnicmp(setName, "catarm", 6)) return BT_OTHER;
+	static const int mul[5][3] = { // b, g, r
+		{ 124, 120, 116 },  // no season (custom battles): as summer
+		{ 118, 124, 114 },  // spring
+		{ 124, 120, 116 },  // summer
+		{ 96, 110, 124 },   // autumn: warmer
+		{ 168, 146, 130 },  // winter: blue-grey on snow
+	};
+	const char *s = season_name();
+	int k = !s ? 0 : s[1] == 'p' ? 1 : s[1] == 'u' ? 2 : s[0] == 'a' ? 3 : 4;
+	memcpy(g_shMul, mul[k], sizeof g_shMul);
+	g_shHalo = k == 4;
+	return BT_TROOP;
+}
+static BOOL shadow_core(const BYTE *idx, int w, int h, int r, int c)
+{
+	const BYTE *p = idx + r * w + c;
+	if (!g_shadowIdx[*p]) return FALSE;
+#define SH_OPEN(q) ((q) == 0 || g_shadowIdx[q])
+	int n = (c == 0 || SH_OPEN(p[-1])) + (c == w - 1 || SH_OPEN(p[1])) + (r == 0 || SH_OPEN(p[-w])) + (r == h - 1 || SH_OPEN(p[w]));
+#undef SH_OPEN
+	return n >= 3;
+}
+// A frame's shadow: w x h bytes, 1 where the pixel is shadow (shadow_core) in a patch, joined side to side,
+// that somewhere touches transparency or the frame's edge. NULL: no memory.
+static BYTE *shadow_map(const BYTE *idx, int w, int h)
+{
+	int n = w * h, top = 0;
+	if (w <= 0 || h <= 0) return NULL;
+	BYTE *m = malloc(n); // 1 shadow not reached yet, 2 reached from the outside
+	int *todo = malloc(n * sizeof *todo);
+	if (!m || !todo) { free(m); free(todo); return NULL; }
+	for (int k = 0; k < n; k++) m[k] = (BYTE)shadow_core(idx, w, h, k / w, k % w);
+	for (int k = 0; k < n; k++) {
+		int r = k / w, c = k % w;
+		if (m[k] && (!r || r == h - 1 || !c || c == w - 1 || !idx[k - 1] || !idx[k + 1] || !idx[k - w] || !idx[k + w])) { m[k] = 2; todo[top++] = k; }
+	}
+	while (top) { // (each pixel is put on the list once: it can't overflow)
+		int k = todo[--top], r = k / w, c = k % w;
+		if (c > 0 && m[k - 1] == 1) { m[k - 1] = 2; todo[top++] = k - 1; }
+		if (c < w - 1 && m[k + 1] == 1) { m[k + 1] = 2; todo[top++] = k + 1; }
+		if (r > 0 && m[k - w] == 1) { m[k - w] = 2; todo[top++] = k - w; }
+		if (r < h - 1 && m[k + w] == 1) { m[k + w] = 2; todo[top++] = k + w; }
+	}
+	for (int k = 0; k < n; k++) m[k] = m[k] == 2;
+	free(todo);
+	return m;
+}
+// The shadow map of a set's frame, made the first time and kept until the set is freed, as the stamps queued
+// for bt_flush point at it. Only on the game's thread (stamp_sprite): the flush's threads just read it.
+static const BYTE *frame_shadow(int set, int index, const BYTE *idx, int w, int h)
+{
+	BYTE ***all = &g_spriteSets[set].shadow;
+	if (!*all) *all = calloc(*(const int *)g_spriteSets[set].data, sizeof **all);
+	if (!*all) return NULL;
+	if (!(*all)[index]) (*all)[index] = shadow_map(idx, w, h);
+	return (*all)[index];
+}
+#define SH_FULL 16
+#define SH_HALO_OPEN 32   // a halo pixel touching transparency: the ground as it is
+#define SH_HALO_SHADOW 33 // one touching only the shadow: the ground darkened
+static int lum_px(DWORD q) { return ((q >> 16 & 0xff) * 77 + (q >> 8 & 0xff) * 150 + (q & 0xff) * 29) >> 8; }
+// A troop pixel's soft shadow (above): SH_FULL the whole pixel is shadow, SH_HALO_* a winter halo pixel,
+// else a mask of its HD pixels (bit k: h0[0], h0[1], h1[0], h1[1]) that are the shadow running past the
+// 1x mask, 0 none. map: the frame's shadow_map.
+static int troop_shade(const BYTE *idx, const DWORD *hd, const BYTE *map, int w, int h, int r, int c)
+{
+	const BYTE *p = idx + r * w + c;
+	if (g_shHalo && g_haloIdx[*p]) {
+		const int dc[4] = { -1, 1, 0, 0 }, dr[4] = { 0, 0, -1, 1 };
+		int open[4], any = 0, shadowOnly = 1, solid = 0;
+		for (int k = 0; k < 4; k++) {
+			int rr = r + dr[k], cc = c + dc[k];
+			BYTE q = rr < 0 || rr >= h || cc < 0 || cc >= w ? 0 : idx[rr * w + cc];
+			BOOL sh = q && map[rr * w + cc];
+			open[k] = !q || sh;
+			if (!q) shadowOnly = 0;
+			if (open[k]) any = 1; else if (!g_haloIdx[q]) solid = 1;
+		}
+		if (any && solid && !(open[0] && open[1]) && !(open[2] && open[3])) return shadowOnly ? SH_HALO_SHADOW : SH_HALO_OPEN;
+	}
+	const DWORD *h0 = hd + (2 * r) * (2 * w) + 2 * c, *h1 = h0 + 2 * w;
+	const DWORD q[4] = { h0[0], h0[1], h1[0], h1[1] };
+	if (g_shadowIdx[*p]) {
+		if (map[r * w + c]) return SH_FULL;
+		if (lum_px(q[0]) < 32 && lum_px(q[1]) < 32 && lum_px(q[2]) < 32 && lum_px(q[3]) < 32 &&
+			((c > 0 && map[r * w + c - 1]) || (c < w - 1 && map[r * w + c + 1]) ||
+			 (r > 0 && map[(r - 1) * w + c]) || (r < h - 1 && map[(r + 1) * w + c])))
+			return SH_FULL;
+	}
+	int m = 0;
+	for (int k = 0; k < 4; k++) {
+		if (lum_px(q[k]) >= 28) continue;
+		int ch = c + (k & 1 ? 1 : -1), rv = r + (k & 2 ? 1 : -1); // its neighbours on the side it faces
+		if ((ch >= 0 && ch < w && map[r * w + ch]) || (rv >= 0 && rv < h && map[rv * w + c])) m |= 1 << k;
+	}
+	return m;
+}
+static DWORD shade_px(DWORD g)
+{
+	DWORD b = (g & 0xff) * g_shMul[0] >> 8, gg = (g >> 8 & 0xff) * g_shMul[1] >> 8, r = (g >> 16 & 0xff) * g_shMul[2] >> 8;
+	return (g & 0xff000000) | min(r, 255) << 16 | min(gg, 255) << 8 | min(b, 255);
+}
+// One frame pixel f of the battle layer from a stamp: v its 1x value, h0/h1 its two 2x rows, match whether
+// the frame shows it, kind the stamp's (stamp_kind), sh for a troop's pixel its troop_shade.
+static void bt_put(int f, BYTE v, const DWORD *h0, const DWORD *h1, BOOL match, int kind, int sh)
+{
+	DWORD *p = g_btLayer + (size_t)f * 4;
+	if (!match) { // covered already: only the ground is kept, for a shadow to darken
+		if (kind == BT_GROUND && !g_btValid[f]) { p[0] = h0[0]; p[1] = h0[1]; p[2] = h1[0]; p[3] = h1[1]; g_btGnd[f] = 1; }
+		return;
+	}
+	if (kind == BT_TROOP && sh >= SH_HALO_OPEN && (g_btGnd[f] == 1 || g_btGnd[f] == 2)) { // winter halo: the ground shows
+		if (sh == SH_HALO_SHADOW && g_btGnd[f] == 1) { for (int k = 0; k < 4; k++) p[k] = shade_px(p[k]); g_btGnd[f] = 2; }
+		g_btShadow[f] = v; g_btValid[f] = 1;
+		return;
+	}
+	if (kind == BT_TROOP && sh && sh < SH_FULL && (g_btGnd[f] == 1 || (g_btGnd[f] == 3 && g_btValid[f]))) { // partly shadow
+		const DWORD q[4] = { h0[0], h0[1], h1[0], h1[1] };
+		for (int k = 0; k < 4; k++) p[k] = !(sh >> k & 1) ? q[k] : g_btGnd[f] == 1 ? shade_px(p[k]) : p[k];
+		g_btShadow[f] = v; g_btValid[f] = 1; g_btGnd[f] = 3;
+		return;
+	}
+	if (kind == BT_TROOP && sh == SH_FULL) {
+		if (g_btGnd[f] == 1) {
+			for (int k = 0; k < 4; k++) p[k] = shade_px(p[k]);
+			g_btShadow[f] = v; g_btValid[f] = 1; g_btGnd[f] = 2;
+			return;
+		}
+		if (g_btGnd[f] == 2 && g_btValid[f]) { g_btShadow[f] = v; return; } // darkened before
+	}
+	p[0] = h0[0]; p[1] = h0[1]; p[2] = h1[0]; p[3] = h1[1];
+	g_btShadow[f] = v; g_btValid[f] = 1;
+	if (g_btGnd) g_btGnd[f] = kind == BT_GROUND;
+}
+
+typedef struct { const BYTE *idx; const DWORD *hd; const BYTE *map; int x, y, w, h, kind; } bt_job; // idx NULL: clear w x h; map: a troop's (frame_shadow)
 #define BT_QUEUE 16384
 static bt_job g_btQ[BT_QUEUE];
 static int g_btQN;
@@ -2368,7 +2553,10 @@ static void bt_apply(const bt_job *j, int r0, int r1)
 	int y0 = max(max(j->y, 0), r0), y1 = min(min(j->y + j->h, g_frameH), r1);
 	if (!j->idx) { // a cell about to be redrawn: its HD pixels forgotten
 		int x0 = max(j->x, 0), x1 = min(j->x + j->w, g_frameW);
-		for (int r = y0; r < y1; r++) if (x1 > x0) memset(g_btValid + r * g_frameW + x0, 0, x1 - x0);
+		for (int r = y0; r < y1; r++) if (x1 > x0) {
+			memset(g_btValid + r * g_frameW + x0, 0, x1 - x0);
+			if (g_btGnd) memset(g_btGnd + r * g_frameW + x0, 0, x1 - x0);
+		}
 		return;
 	}
 	int w = j->w;
@@ -2376,16 +2564,21 @@ static void bt_apply(const bt_job *j, int r0, int r1)
 		int r = fy - j->y;
 		const BYTE *row = g_back->bits + fy * g_back->pitch, *src = j->idx + r * w;
 		const DWORD *h0row = j->hd + (2 * r) * (2 * w), *h1row = h0row + 2 * w;
-		DWORD *o = g_btLayer + (size_t)fy * g_frameW * 4;
-		BYTE *sh = g_btShadow + fy * g_frameW, *va = g_btValid + fy * g_frameW;
 		int c0 = max(0, -(j->x + g_back->org)), c1 = min(w, g_frameW - (j->x + g_back->org));
 		for (int c = c0; c < c1; c++) {
 			BYTE v = src[c];
 			int fx = j->x + g_back->org + c;
-			if (!v || row[fx] != v) continue;
-			DWORD *p = o + fx * 4;
-			p[0] = h0row[2 * c]; p[1] = h0row[2 * c + 1]; p[2] = h1row[2 * c]; p[3] = h1row[2 * c + 1];
-			sh[fx] = v; va[fx] = 1;
+			if (!v) continue;
+			if (j->kind == BT_OTHER) { // as before soft shadows
+				if (row[fx] != v) continue;
+				DWORD *p = g_btLayer + ((size_t)fy * g_frameW + fx) * 4;
+				p[0] = h0row[2 * c]; p[1] = h0row[2 * c + 1]; p[2] = h1row[2 * c]; p[3] = h1row[2 * c + 1];
+				g_btShadow[fy * g_frameW + fx] = v; g_btValid[fy * g_frameW + fx] = 1;
+				if (g_btGnd) g_btGnd[fy * g_frameW + fx] = 0;
+				continue;
+			}
+			bt_put(fy * g_frameW + fx, v, h0row + 2 * c, h1row + 2 * c, row[fx] == v, j->kind,
+				j->kind == BT_TROOP && row[fx] == v ? troop_shade(j->idx, j->hd, j->map, w, j->h, r, c) : 0);
 		}
 	}
 }
@@ -2408,10 +2601,10 @@ static void bt_flush(void)
 	if (g_btLayer && g_back) pool_run((g_frameH + BT_FLUSH_BAND - 1) / BT_FLUSH_BAND, bt_flush_job);
 	g_btQN = 0;
 }
-static void bt_queue(const BYTE *idx, const DWORD *hd, int x, int y, int w, int h)
+static void bt_queue(const BYTE *idx, const DWORD *hd, const BYTE *map, int x, int y, int w, int h, int kind)
 {
 	if (g_btQN >= BT_QUEUE) bt_flush(); // (in order: what was queued first is done first)
-	g_btQ[g_btQN++] = (bt_job){ idx, hd, x, y, w, h };
+	g_btQ[g_btQN++] = (bt_job){ idx, hd, map, x, y, w, h, kind };
 }
 
 // A frame of the Town Center's ground (g_gndLayer): the picture (vill, frame 0) and the overlays drawn
@@ -2441,6 +2634,131 @@ static BOOL gnd_alloc(void)
 	return TRUE;
 }
 
+// Patches on a seasonal battlefield: a season's tile sheet can hold each frame twice, the second half as
+// the tile looks where the snow is thin (frozen earth and dead grass; tools\season_battle.py). The two are
+// blended by a pattern fixed to the battlefield, not to the tile, so a patch runs over as many cells as it
+// likes, nothing repeats and nothing moves when the view scrolls. Both halves join their neighbours and the
+// pattern is continuous, so there are no seams. Only the picture: the cells' kinds and the game's rules
+// aren't touched. Four ints follow the frame table of such a sheet: GP_MAGIC, the game's frame count n
+// (frame i's other look is i + n; none: the tile is the same everywhere), the pattern's level x 1000 (the
+// higher, the fewer patches) and 0. Without them (every other sheet) nothing here applies.
+// A cell that is all one look uses that look's pixels as they are; one on a patch's edge is blended once and
+// kept (16 KB) until its set is freed: the stamps queued for bt_flush point at it.
+#define GP_MAGIC 0x50473242            // "B2GP"
+#define GP_CELLS 128                   // (a battlefield is at most 96 cells a side)
+#define GP_BITE 1.6f                   // how far bright blades (snow on top) reach into a patch, dark gaps out of it
+#define GP_BITE_MAX 0.15f              // (the brightness difference, of 1, that counts at most)
+#define GP_SOFT 0.10f                  // half the width of the blend
+enum { GP_NEW, GP_PLAIN, GP_BARE, GP_MIXED };
+static struct { const BYTE *data; DWORD *mix; short frame; BYTE state; } g_gpCell[GP_CELLS][GP_CELLS];
+static int g_gpCol = -1, g_gpRow;      // the battlefield cell whose ground is being stamped (h_cell_32), or -1
+
+// The header of a sheet with two looks, or NULL. (Only where the first frame's offset leaves room for it:
+// a sheet without one is never read past its end.)
+static const int *gp_head(const BYTE *data)
+{
+	int count = data ? *(const int *)data : 0, first = 0;
+	if (count < 2 || count > 4096) return NULL;
+	for (int i = 0; i < count && !first; i++) first = ((const int *)data)[1 + i];
+	const int *h = (const int *)(data + 4 + 4 * count);
+	return first == 4 + 4 * count + 16 && h[0] == GP_MAGIC && h[1] * 2 == count ? h : NULL;
+}
+
+// Value noise (-1..1): a grid `wave` HD pixels wide, blended smoothly between its corners.
+static float gp_corner(int x, int y, unsigned seed)
+{
+	unsigned h = (unsigned)x * 374761393u + (unsigned)y * 668265263u + seed * 2246822519u;
+	h = (h ^ h >> 13) * 1274126177u;
+	return (float)((h ^ h >> 16) & 0xffff) / 32767.5f - 1.0f;
+}
+static float gp_noise(float x, float y, float wave, unsigned seed)
+{
+	x /= wave; y /= wave;
+	int ix = (int)floorf(x), iy = (int)floorf(y);
+	float tx = x - ix, ty = y - iy;
+	tx = tx * tx * (3 - 2 * tx); ty = ty * ty * (3 - 2 * ty);
+	float a = gp_corner(ix, iy, seed), b = gp_corner(ix + 1, iy, seed), c = gp_corner(ix, iy + 1, seed), d = gp_corner(ix + 1, iy + 1, seed);
+	return (a + (b - a) * tx) * (1 - ty) + (c + (d - c) * tx) * ty;
+}
+// The pattern at a battlefield position in HD pixels (64 a cell): big shapes, broken up by smaller ones.
+static float gp_field(int x, int y)
+{
+	return gp_noise((float)x, (float)y, 430, 1) + 0.55f * gp_noise((float)x, (float)y, 170, 2) +
+		0.30f * gp_noise((float)x, (float)y, 62, 3) + 0.16f * gp_noise((float)x, (float)y, 27, 4);
+}
+
+// How bare (0..1) an HD pixel is: f the pattern above its level, lum the snow look's brightness there (0..255).
+static float gp_weight(float f, int lum)
+{
+	float bite = (lum - 150) / 255.0f;
+	bite = bite < -GP_BITE_MAX ? -GP_BITE_MAX : bite > GP_BITE_MAX ? GP_BITE_MAX : bite;
+	float t = (f - GP_BITE * bite) / (2 * GP_SOFT) + 0.5f;
+	t = t < 0 ? 0 : t > 1 ? 1 : t;
+	return t * t * (3 - 2 * t);
+}
+
+// The 64 x 64 HD pixels of the battlefield cell g_gpCol, g_gpRow: `plain` (frame `index` of `data`, w x h)
+// with the patches in it.
+static const DWORD *gp_ground(const BYTE *data, int index, int w, int h, const DWORD *plain)
+{
+	if (g_gpCol < 0 || g_gpCol >= GP_CELLS || g_gpRow < 0 || g_gpRow >= GP_CELLS || w != 32 || h != 32) return plain;
+	const int *head = gp_head(data);
+	if (!head || index >= head[1] || ((const int *)data)[1 + index + head[1]] <= 0) return plain;
+	const BYTE *p = data + ((const int *)data)[1 + index + head[1]];
+	if (*(const WORD *)p != 32 || *(const WORD *)(p + 2) != 32) return plain;
+	const DWORD *bare = (const DWORD *)(p + 4 + 32 * 32);
+	int r = g_gpRow, c = g_gpCol;
+	BYTE state = g_gpCell[r][c].data == data && g_gpCell[r][c].frame == index ? g_gpCell[r][c].state : GP_NEW;
+	if (state == GP_NEW) {
+		float grid[17][17], lo = 9, hi = -9, level = head[2] / 1000.0f;
+		for (int y = 0; y < 17; y++) for (int x = 0; x < 17; x++) {
+			float f = grid[y][x] = gp_field(c * 64 + x * 4, r * 64 + y * 4) - level;
+			lo = min(lo, f);
+			hi = max(hi, f);
+		}
+		const float band = GP_BITE * GP_BITE_MAX + GP_SOFT;   // beyond this, gp_weight is 0 or 1 whatever the brightness
+		state = hi <= -band ? GP_PLAIN : lo >= band ? GP_BARE : GP_MIXED;
+		if (state == GP_MIXED) {
+			DWORD *m = g_gpCell[r][c].mix;
+			if (!m) m = g_gpCell[r][c].mix = malloc(64 * 64 * 4);
+			if (!m) return plain;
+			DWORD least = 256, most = 0;
+			for (int y = 0; y < 64; y++) for (int x = 0; x < 64; x++) {
+				const float *u = &grid[y >> 2][x >> 2], *v = &grid[(y >> 2) + 1][x >> 2];
+				float tx = (x & 3) / 4.0f, ty = (y & 3) / 4.0f;
+				float f = (u[0] + (u[1] - u[0]) * tx) * (1 - ty) + (v[0] + (v[1] - v[0]) * tx) * ty;
+				DWORD a = plain[y * 64 + x], b = bare[y * 64 + x];
+				DWORD k = (DWORD)(gp_weight(f, lum_px(a)) * 256);
+				least = min(least, k);
+				most = max(most, k);
+				DWORD rb = ((a & 0xff00ff) * (256 - k) + (b & 0xff00ff) * k) >> 8 & 0xff00ff;
+				DWORD g = ((a >> 8 & 0xff) * (256 - k) + (b >> 8 & 0xff) * k) & 0xff00;
+				m[y * 64 + x] = (a & 0xff000000) | rb | g;
+			}
+			if (!most || least == 256) { // all one look after all: nothing to keep
+				free(m);
+				g_gpCell[r][c].mix = NULL;
+				state = most ? GP_BARE : GP_PLAIN;
+			}
+		}
+		g_gpCell[r][c].data = data;
+		g_gpCell[r][c].frame = (short)index;
+		g_gpCell[r][c].state = state;
+	}
+	return state == GP_MIXED ? g_gpCell[r][c].mix : state == GP_BARE ? bare : plain;
+}
+
+// A set is let go: what was made from it too.
+static void gp_forget(const BYTE *data)
+{
+	if (!data) return;
+	for (int r = 0; r < GP_CELLS; r++) for (int c = 0; c < GP_CELLS; c++) {
+		if (g_gpCell[r][c].data != data) continue;
+		free(g_gpCell[r][c].mix);
+		memset(&g_gpCell[r][c], 0, sizeof g_gpCell[r][c]);
+	}
+}
+
 static void stamp_sprite(const BYTE *buf, int index, int x, int y)
 {
 	if (stamp_record(buf, index, x, y, 1)) return;
@@ -2460,8 +2778,9 @@ static void stamp_sprite(const BYTE *buf, int index, int x, int y)
 	if (battle_zoom_on() && !g_btLayer) return;
 	const BYTE *data = NULL, *setPal = NULL;
 	const char *setName = "";
+	int set = 0;
 	for (int i = 0; i < MAX_SPRITE_SETS; i++)
-		if (g_spriteSets[i].buf == buf) { data = g_spriteSets[i].data; setPal = g_spriteSets[i].pal; setName = g_spriteSets[i].name; break; }
+		if (g_spriteSets[i].buf == buf) { set = i; data = g_spriteSets[i].data; setPal = g_spriteSets[i].pal; setName = g_spriteSets[i].name; break; }
 	if (!data || index < 0 || index >= *(const int *)data || !g_back) return;
 	// Off the map a sprite may be drawn under another screen's palette than its art was made with
 	// (map portraits in the Armoury's scroll): then it stays as the game drew it. A new screen is
@@ -2510,9 +2829,15 @@ static void stamp_sprite(const BYTE *buf, int index, int x, int y)
 	int w = *(const WORD *)p, h = *(const WORD *)(p + 2);
 	const BYTE *idx = p + 4;
 	const DWORD *hd = (const DWORD *)(idx + w * h);
+	if (g_gpCol >= 0) hd = gp_ground(data, index, w, h, hd); // the battlefield's ground: the season's patches
+	if (g_softShadows && battle_zoom_on() && g_btLayer && !g_btGnd) g_btGnd = calloc(g_frameW, g_frameH);
+	int kind = stamp_kind(setName);
+	if (battle_zoom_on() && !g_btGnd) kind = BT_OTHER; // (no memory for the ground marks)
+	const BYTE *map = kind == BT_TROOP ? frame_shadow(set, index, idx, w, h) : NULL;
+	if (kind == BT_TROOP && !map) kind = BT_OTHER; // (nor for the frame's shadow)
 	if (battle_zoom_on() && g_btLayer && !g_ownScroll) { // (the settings scroll is not the battle's: its ground keeps its HD art)
 		rows_dirty(g_btDirty, y, y + h);
-		if (g_btDefer) { bt_queue(idx, hd, x, y, w, h); return; } // during a battlefield redraw: batched (bt_flush)
+		if (g_btDefer) { bt_queue(idx, hd, map, x, y, w, h, kind); return; } // during a battlefield redraw: batched (bt_flush)
 		for (int r = 0; r < h; r++) {
 			int fy = y + r;
 			if (fy < 0 || fy >= g_frameH) continue;
@@ -2520,12 +2845,18 @@ static void stamp_sprite(const BYTE *buf, int index, int x, int y)
 			for (int c = 0; c < w; c++) {
 				BYTE v = idx[r * w + c];
 				int fx = x + g_back->org + c;
-				if (!v || fx < 0 || fx >= g_frameW || row[fx] != v) continue;
+				if (!v || fx < 0 || fx >= g_frameW) continue;
 				const DWORD *h0 = hd + (2 * r) * (2 * w) + 2 * c, *h1 = h0 + 2 * w;
+				if (kind != BT_OTHER) { // soft shadows: the ground kept, troops' shadows darken it (bt_put)
+					bt_put(fy * g_frameW + fx, v, h0, h1, row[fx] == v, kind, kind == BT_TROOP && row[fx] == v ? troop_shade(idx, hd, map, w, h, r, c) : 0);
+					continue;
+				}
+				if (row[fx] != v) continue;
 				DWORD *o = g_btLayer + (fy * g_frameW + fx) * 4;
 				o[0] = h0[0]; o[1] = h0[1]; o[2] = h1[0]; o[3] = h1[1];
 				g_btShadow[fy * g_frameW + fx] = v;
 				g_btValid[fy * g_frameW + fx] = 1;
+				if (g_btGnd) g_btGnd[fy * g_frameW + fx] = 0;
 			}
 		}
 		return;
@@ -10901,12 +11232,23 @@ static void __cdecl h_box(int x, int y, int w, int h, int colour)
 	}
 }
 
+// The battlefield cell drawn at x, y of the game's frame is the one whose ground is stamped next (gp_ground):
+// the view's first cell, BATTLE_COL, BATTLE_ROW, is at 0x4e6558, 0x4e6554.
+static void gp_at(int x, int y)
+{
+	int dx = x - *(int *)0x004e6558, dy = y - *(int *)0x004e6554;
+	g_gpCol = -1;
+	if (dx < 0 || dy < 0 || dx % 32 || dy % 32) return;
+	g_gpCol = BATTLE_COL + dx / 32;
+	g_gpRow = BATTLE_ROW + dy / 32;
+}
+
 typedef void (__cdecl *cell_32_t)(const BYTE *);
 static cell_32_t o_cell_32;
 static void __cdecl h_cell_32(const BYTE *buf)
 {
 	if (g_btValid && battle_zoom_on() && g_back && g_btDefer) { // queued, in order with the stamps (bt_flush)
-		bt_queue(NULL, NULL, BLOCK_X + g_back->org, BLOCK_Y, *(short *)0x005c9258, *(short *)0x005aeb70);
+		bt_queue(NULL, NULL, NULL, BLOCK_X + g_back->org, BLOCK_Y, *(short *)0x005c9258, *(short *)0x005aeb70, BT_OTHER);
 		rows_dirty(g_btDirty, BLOCK_Y, BLOCK_Y + *(short *)0x005aeb70);
 	}
 	else if (g_btValid && battle_zoom_on() && g_back) {
@@ -10914,6 +11256,7 @@ static void __cdecl h_cell_32(const BYTE *buf)
 		for (int r = max(y, 0); r < min(y + h, g_frameH); r++) {
 			int x0 = max(x, 0), x1 = min(x + w, g_frameW);
 			if (x1 > x0) memset(g_btValid + r * g_frameW + x0, 0, x1 - x0);
+			if (x1 > x0 && g_btGnd) memset(g_btGnd + r * g_frameW + x0, 0, x1 - x0);
 		}
 		rows_dirty(g_btDirty, y, y + h);
 	}
@@ -10921,7 +11264,11 @@ static void __cdecl h_cell_32(const BYTE *buf)
 	double t = g_timing ? perf_now() : 0;
 	o_cell_32(buf);
 	if (g_timing) ct_add(5, &t);
-	if (battle_zoom_on()) stamp_sprite(buf, frame, x, y); // the ground itself
+	if (battle_zoom_on()) { // the ground itself
+		gp_at(x, y);
+		stamp_sprite(buf, frame, x, y);
+		g_gpCol = -1;
+	}
 	if (g_timing) ct_add(6, &t);
 }
 
@@ -11400,6 +11747,141 @@ static BOOL known_build(void)
 typedef void (__cdecl *show_frame_t)(int);
 static show_frame_t o_show_frame;
 
+// The battle minimap in the season ([Display] Seasons, with seasonal battle tiles in lords2hd\sprites).
+// The game draws each cell of the minimap as 2x2 pixels from small sheets of its own (FUN_004bc51a:
+// t2xbat1, or in a siege t2xstn1/2, t2xwod1/2), the same frame as the battlefield draws from its t32 sheet
+// (byte 3 of the cell's record; bits 2-4 of byte 2, 0 or 4, pick the first or the second sheet). Those are
+// summer colours. Where the battlefield's sheet is a seasonal one, each minimap pixel that still shows its
+// cell's ground gets, in the zoomed battle's HD layer, the seasonal tile's own colours: the means of the
+// four parts of the tile's quarter it stands for, one per HD pixel. Troops' dots and the view's frame stay
+// as the game drew them, and the layer counts only while the game's pixel is still that ground (g_btShadow).
+#define MS_MAX (192 * 192)                       // (the minimap is at most 96x96 cells, 2x2 pixels each)
+static DWORD g_msTab[2][256][16];                // per sheet and frame: the tile's 4x4 part means
+static BYTE g_msIdx[2][256][4];                  // the game's 2x2 minimap pixels for that frame
+static BYTE g_msHave[2][256];                    // 0 not looked at, 1 both known, 2 not usable
+static const BYTE *g_msData[2], *g_msSheet[2];   // the HD set and the game's sheet the tables are from
+static BYTE g_msOn[MS_MAX];                      // the minimap pixels stamped
+static int g_msFx, g_msFy, g_msW, g_msH, g_msN;  // where they are (the frame's pixels), how many
+
+// The HD data of the set the game's sprite buffer `buf` holds, if that set is a season's (<file>_<season>.bin).
+static const BYTE *season_set_of(const BYTE *buf)
+{
+	static const char *kSuffix[] = { "_spring", "_summer", "_autumn", "_winter" };
+	if (!buf) return NULL;
+	for (int i = 0; i < MAX_SPRITE_SETS; i++) {
+		if (g_spriteSets[i].buf != buf || !g_spriteSets[i].data) continue;
+		const char *u = strrchr(g_spriteSets[i].name, '_');
+		for (int k = 0; k < 4; k++) if (u && !lstrcmpiA(u, kSuffix[k])) return g_spriteSets[i].data;
+		return NULL;
+	}
+	return NULL;
+}
+
+// Frame f of an HD set (count; offsets; per frame WORD w, h, w*h palette indices, 2w x 2h BGRX): the mean
+// colour of each of its 4x4 parts (row by row), transparent pixels left out. FALSE: no such frame, or a part
+// that is all transparent.
+static BOOL ms_parts(const BYTE *data, int f, DWORD *part)
+{
+	if (!data || f < 0 || f >= *(const int *)data) return FALSE;
+	int off = ((const int *)data)[1 + f];
+	if (off <= 0) return FALSE;
+	const BYTE *p = data + off, *idx = p + 4;
+	int w = *(const WORD *)p, h = *(const WORD *)(p + 2);
+	if (w < 4 || h < 4 || w > 256 || h > 256) return FALSE;
+	const BYTE *hd = idx + w * h;
+	for (int k = 0; k < 16; k++) {
+		int x0 = (k & 3) * 2 * w / 4, x1 = ((k & 3) + 1) * 2 * w / 4, y0 = (k >> 2) * 2 * h / 4, y1 = ((k >> 2) + 1) * 2 * h / 4;
+		unsigned r = 0, g = 0, b = 0, n = 0;
+		for (int y = y0; y < y1; y++) for (int x = x0; x < x1; x++) {
+			if (!idx[(y / 2) * w + x / 2]) continue;
+			const BYTE *px = hd + ((size_t)y * 2 * w + x) * 4;
+			b += px[0]; g += px[1]; r += px[2]; n++;
+		}
+		if (!n) return FALSE;
+		part[k] = (r / n) << 16 | (g / n) << 8 | (b / n);
+	}
+	return TRUE;
+}
+
+static void ms_clear(void)
+{
+	for (int y = 0; y < g_msH && g_msN; y++) for (int x = 0; x < g_msW; x++) {
+		if (!g_msOn[y * g_msW + x]) continue;
+		g_msOn[y * g_msW + x] = 0; g_msN--;
+		int fx = g_msFx + x, fy = g_msFy + y;
+		if (!g_btValid || fx >= g_frameW || fy >= g_frameH) continue;
+		g_btValid[fy * g_frameW + fx] = 0;
+		if (g_btGnd) g_btGnd[fy * g_frameW + fx] = 0;
+		rows_dirty(g_btDirty, fy, fy + 1);
+	}
+	g_msN = 0;
+}
+
+// The stamps: the minimap (cw x ch cells of `stride` bytes at `cells`) is at ox, oy in the game's frame `fb`,
+// which is at bx, by in the patch's frame; sheet[k] the game's minimap sheets, set[k] the seasonal HD sets
+// (NULL: that sheet's cells stay as drawn).
+static void ms_stamp(const BYTE *fb, int pitch, int ox, int oy, int bx, int by, const BYTE *cells, int stride, int cw, int ch,
+	const BYTE *const *sheet, const BYTE *const *set)
+{
+	int w = 2 * cw, h = 2 * ch, fx0 = bx + ox, fy0 = by + oy;
+	if (fx0 != g_msFx || fy0 != g_msFy || w != g_msW || h != g_msH) { ms_clear(); g_msFx = fx0; g_msFy = fy0; g_msW = w; g_msH = h; }
+	for (int k = 0; k < 2; k++)
+		if (set[k] != g_msData[k] || sheet[k] != g_msSheet[k]) { memset(g_msHave[k], 0, sizeof g_msHave[k]); g_msData[k] = set[k]; g_msSheet[k] = sheet[k]; }
+	for (int r = 0; r < ch; r++) for (int c = 0; c < cw; c++) {
+		const BYTE *rec = cells + (size_t)(r * cw + c) * stride;
+		int kind = rec[2] & 0x1c, s = kind == 0 ? 0 : kind == 4 ? 1 : -1, f = rec[3];
+		BOOL use = s >= 0 && set[s] && sheet[s];
+		if (use && !g_msHave[s][f]) {
+			const BYTE *gr = sheet[s] + 8 + f * 16;
+			int off = mem_readable(gr, 16) && ((const short *)gr)[0] == 2 && ((const short *)gr)[1] == 2 ? *(const int *)(gr + 4) : 0;
+			BOOL ok = off > 0 && off < (1 << 20) && mem_readable(sheet[s] + off, 4) && ms_parts(set[s], f, g_msTab[s][f]);
+			if (ok) memcpy(g_msIdx[s][f], sheet[s] + off, 4);
+			g_msHave[s][f] = ok ? 1 : 2;
+		}
+		use = use && g_msHave[s][f] == 1;
+		for (int dy = 0; dy < 2; dy++) for (int dx = 0; dx < 2; dx++) {
+			int x = 2 * c + dx, y = 2 * r + dy, fx = fx0 + x, fy = fy0 + y, i = y * w + x;
+			if (fx < 0 || fy < 0 || fx >= g_frameW || fy >= g_frameH) continue;
+			BYTE v = fb[(oy + y) * pitch + ox + x];
+			BOOL hidden = FALSE; // under the patch's scrolls (settings, army): those stay as drawn
+			for (int o = 0; o < 2 && !hidden; o++) {
+				const SCROLL_OVL *sc = &g_ovl[o];
+				hidden = sc->on && ox + x >= sc->x && ox + x < sc->x + sc->w && oy + y >= sc->y && oy + y < sc->y + sc->h;
+			}
+			int f2 = fy * g_frameW + fx;
+			if (!use || hidden || v != g_msIdx[s][f][dy * 2 + dx]) { // not the ground (any more): the game's pixel
+				if (g_msOn[i]) { g_msOn[i] = 0; g_msN--; g_btValid[f2] = 0; if (g_btGnd) g_btGnd[f2] = 0; rows_dirty(g_btDirty, fy, fy + 1); }
+				continue;
+			}
+			const DWORD *pt = g_msTab[s][f];
+			DWORD q[4] = { pt[(2 * dy) * 4 + 2 * dx], pt[(2 * dy) * 4 + 2 * dx + 1], pt[(2 * dy + 1) * 4 + 2 * dx], pt[(2 * dy + 1) * 4 + 2 * dx + 1] };
+			DWORD *o = g_btLayer + (size_t)f2 * 4;
+			if (g_msOn[i] && g_btValid[f2] && g_btShadow[f2] == v && !memcmp(o, q, sizeof q)) continue; // as stamped
+			memcpy(o, q, sizeof q);
+			g_btShadow[f2] = v; g_btValid[f2] = 1;
+			if (g_btGnd) g_btGnd[f2] = 0;
+			rows_dirty(g_btDirty, fy, fy + 1);
+			if (!g_msOn[i]) { g_msOn[i] = 1; g_msN++; }
+		}
+	}
+}
+
+static void minimap_season_paint(void)
+{
+	BOOL ok = g_seasons && IN_BATTLE_NOW() && *(int *)0x004e5d58 == 2 && battle_zoom_on() && g_btLayer && g_btShadow && g_btValid && g_back;
+	const BYTE *set[2] = { NULL, NULL }, *sheet[2] = { *(const BYTE **)0x004e6584, *(const BYTE **)0x004e6568 };
+	if (ok) { set[0] = season_set_of(*(const BYTE **)0x004e5d78); set[1] = season_set_of(*(const BYTE **)0x004e6560); ok = set[0] || set[1]; }
+	BYTE *fb = *(BYTE **)0x004ea1a8, *cells = *(BYTE **)0x004e6574;
+	int pitch = *(int *)0x004eb274, stride = *(int *)0x004e5d50, cw = *(int *)0x004e6578, ch = *(int *)0x004e6570;
+	int ox = *(int *)0x004e5d68, oy = *(int *)0x004e5d60;
+	ok = ok && fb && cells && pitch > 0 && stride == 8 && cw > 0 && ch > 0 && cw <= 96 && ch <= 96 && ox >= 0 && oy >= 0 &&
+		ox + 2 * cw <= pitch && oy + 2 * ch <= GAME_H && pitch == g_back->pitch;
+	INT_PTR off = ok ? fb - g_back->bits : -1;
+	// (as for the outlines: once a battle is over the game frees its cell table while the screen is still up)
+	if (!ok || off < 0 || !mem_readable(cells, (size_t)cw * ch * stride) || !mem_readable(fb + oy * pitch, (size_t)2 * ch * pitch)) { ms_clear(); return; }
+	ms_stamp(fb, pitch, ox, oy, (int)(off % pitch), (int)(off / pitch), cells, stride, cw, ch, sheet, set);
+}
+
 // The battle minimap's troops ([Display] MinimapPop): the game draws each as a 2x2 dot of its owner's
 // colour (FUN_004bc51a, frames of t2_spri.pl8), and the black player's is mid-grey (index 0x31), the
 // grey of rock and walls. Here every troop gets a ring one screen pixel wide (half a game pixel: black;
@@ -11416,7 +11898,7 @@ static void minimap_rings_clear(void)
 {
 	for (int i = 0; i < g_ringN; i++) {
 		int fx = g_ringFx[i], fy = g_ringFy[i];
-		if (g_ringBt) { if (g_btValid && fx < g_frameW && fy < g_frameH) g_btValid[fy * g_frameW + fx] = 0; rows_dirty(g_btDirty, fy, fy + 1); }
+		if (g_ringBt) { if (g_btValid && fx < g_frameW && fy < g_frameH) { g_btValid[fy * g_frameW + fx] = 0; if (g_btGnd) g_btGnd[fy * g_frameW + fx] = 0; } rows_dirty(g_btDirty, fy, fy + 1); }
 		else if (g_sprValid && fx < MAX_W && fy < GAME_H) { g_sprValid[fy * MAX_W + fx] = 0; g_sprDirty[fy] = 1; }
 	}
 	g_ringN = 0;
@@ -11425,7 +11907,8 @@ static void minimap_dots_paint(void)
 {
 	g_miniW = 0;
 	minimap_rings_clear();
-	if (!g_miniPop || !IN_BATTLE_NOW() || *(int *)0x004e5d58 != 2 || !g_back || !g_primary || !g_primary->pal) return;
+	minimap_season_paint();
+	if (!g_miniPop ||!IN_BATTLE_NOW() || *(int *)0x004e5d58 != 2 || !g_back || !g_primary || !g_primary->pal) return;
 	BYTE *fb = *(BYTE **)0x004ea1a8, *cells = *(BYTE **)0x004e6574, *spr = *(BYTE **)0x004e5d40;
 	int pitch = *(int *)0x004eb274, stride = *(int *)0x004e5d50, cw = *(int *)0x004e6578, ch = *(int *)0x004e6570;
 	int ox = *(int *)0x004e5d68, oy = *(int *)0x004e5d60;
@@ -11502,8 +11985,12 @@ static void minimap_dots_paint(void)
 		if (bt) {
 			if (fx >= g_frameW || fy >= g_frameH) continue;
 			DWORD *o = g_btLayer + (fy * g_frameW + fx) * 4;
+			int si = fx - g_msFx, sj = fy - g_msFy; // the ground in the season (minimap_season_paint) stays round the ring
+			BOOL seasonal = g_msN && si >= 0 && si < g_msW && sj >= 0 && sj < g_msH && g_msOn[sj * g_msW + si];
+			for (int b = 0; b < 4; b++) if (seasonal && !(m >> b & 1)) q[b] = o[b];
 			o[0] = q[0]; o[1] = q[1]; o[2] = q[2]; o[3] = q[3];
 			g_btShadow[fy * g_frameW + fx] = v; g_btValid[fy * g_frameW + fx] = 1;
+			if (g_btGnd) g_btGnd[fy * g_frameW + fx] = 0;
 			rows_dirty(g_btDirty, fy, fy + 1);
 		}
 		else {
