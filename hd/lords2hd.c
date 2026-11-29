@@ -10875,7 +10875,11 @@ static void __cdecl h_mini_rows(int row0, int n)
 // puts the spot in the middle of the game's view (kCentreSites), but the shown part kept its place in the
 // field, so the spot could be off the screen. Both end with the scroll limit (FUN_0047ed34): their spot is
 // where the view was put just before it (h_battle_clamp records that), and the shown part goes round the
-// spot. A minimap click that sends the selected units there instead moves neither.
+// spot. A minimap click that sends the selected units there instead moves neither (Classic only).
+// In a Modern battle a left click on the minimap only moves the view, also with men selected. The game would give
+// them its own Classic order instead (FUN_0043c634), so it finds none selected while it handles the click: in
+// multiplayer that order made every selected group one, and in single player it went to one of them. The selection
+// stays as it was, and nothing is sent.
 static int g_wzJump = -1, g_wzJumpCol, g_wzJumpRow;   // -1 no jump going on, 0 one is, 1 its view was put
 static void wz_centre_on(int col, int row)   // a battle cell
 {
@@ -10900,8 +10904,12 @@ typedef int (__cdecl *mini_click_t)(void);
 static mini_click_t o_mini_click;
 static int __cdecl h_mini_click(void)
 {
+	int *sel = (int *)0x00553078, n = *sel;   // the selected figures (BC_SEL_N)
+	BOOL modern = bc_modern();
 	g_wzJump = 0;
+	if (modern) *sel = 0;
 	int r = o_mini_click();
+	if (modern) *sel = n;
 	if (g_wzJump == 1) wz_centre_on(g_wzJumpCol, g_wzJumpRow);
 	g_wzJump = -1;
 	return r;
@@ -11746,7 +11754,6 @@ static void install_wide(void)
 	static const BYTE kMiniPrologue[] = { 0x55, 0x8B, 0xEC, 0x83, 0xEC, 0x20 }; // push ebp; mov ebp,esp; sub esp,20h
 	hook_code((BYTE *)0x004bc51a, kMiniPrologue, sizeof kMiniPrologue, h_mini_rows, &o_mini_rows);
 	static const BYTE kJumpPrologue[] = { 0x55, 0x8B, 0xEC, 0x83, 0xEC, 0x08 }; // push ebp; mov ebp,esp; sub esp,8
-	hook_code((BYTE *)0x00432443, kJumpPrologue, sizeof kJumpPrologue, h_mini_click, &o_mini_click);
 	hook_code((BYTE *)0x0043c910, kJumpPrologue, sizeof kJumpPrologue, h_group_key, &o_group_key);
 	hook_code((BYTE *)0x004bc142, kBlockPrologue, sizeof kBlockPrologue, h_battle_draw, &o_battle_draw);
 	hook_code((BYTE *)0x00409e09, kRedrawPrologue, sizeof kRedrawPrologue, h_bar_tiles, &o_bar_tiles);
@@ -19663,6 +19670,9 @@ static void install(void)
 	// The yes/no box opener in every mode, not only wide: its Esc-twice soft-lock fix (h_yesno_open) is for
 	// 4:3 too (the same bug Jen With a B's Double-Escape Fix covers); with g_off 0 it moves nothing.
 	hook_code((BYTE *)0x0040e6f2, kBlockPrologue, sizeof kBlockPrologue, h_yesno_open, &o_yesno_open);
+	// The battle minimap's click in every mode too: in a Modern battle it only moves the view (h_mini_click).
+	static const BYTE kMiniClickPrologue[] = { 0x55, 0x8B, 0xEC, 0x83, 0xEC, 0x08 }; // push ebp; mov ebp,esp; sub esp,8
+	hook_code((BYTE *)0x00432443, kMiniClickPrologue, sizeof kMiniClickPrologue, h_mini_click, &o_mini_click);
 	menu_bar_install(); // (before install_wide: its title moves use the new table)
 	install_wide();
 	o_load_file = make_trampoline(LOAD_FILE, sizeof kLoadPrologue);

@@ -256,6 +256,58 @@ TEST(controls_modern_left_click_on_the_ground_and_esc_deselect)
 	t_bc_end();
 }
 
+/* A left click on the battle minimap: Classic's (the game's own) sends the selected men there; Modern's only moves
+ * the view, and the selection stays. In multiplayer the game's order merged the selected groups. */
+static int t_mc_orders, t_mc_views, t_mc_sel;
+static int __cdecl t_mc_game(void)   // as FUN_00432443 on the minimap: an order with men selected, unless paused
+{
+	t_mc_sel = BC_SEL_N;
+	if (BC_SEL_N && !*(int *)0x0053f238) t_mc_orders++;
+	else t_mc_views++;
+	return 1;
+}
+TEST(controls_modern_minimap_click_only_moves_the_view)
+{
+	mini_click_t keep = o_mini_click;
+	int mp = *(int *)0x00553030, paused = *(int *)0x0053f238;
+	*(int *)0x0053f238 = 0;
+	for (int modern = 0; modern < 2; modern++) {
+		t_bc_battle(modern);
+		t_bc_army();
+		o_mini_click = t_mc_game;
+		BYTE both[0x51] = { 0 }; both[5] = both[6] = 1;
+		bc_apply(both, TRUE);
+		*(int *)0x00553078 = 5;
+		t_mc_orders = t_mc_views = 0;
+		CHECK_EQ(h_mini_click(), 1);
+		CHECK_EQ(t_mc_orders, !modern); CHECK_EQ(t_mc_views, modern);
+		CHECK_EQ(t_mc_sel, modern ? 0 : 5);
+		CHECK_EQ(*(int *)0x00553078, 5);           // put back
+		for (int i = 1; i <= 5; i++) CHECK(t_bc_sel(i));
+		CHECK_EQ(t_bc_orders, 0);                  // and no order of ours
+		*(int *)0x00553078 = 0;                    // nothing selected: the view, in both
+		t_mc_orders = t_mc_views = 0;
+		h_mini_click();
+		CHECK_EQ(t_mc_orders, 0); CHECK_EQ(t_mc_views, 1);
+		t_bc_end();
+	}
+	t_bc_battle(TRUE);
+	t_bc_army();
+	o_mini_click = t_mc_game;
+	*(int *)0x00553030 = 1;                        // in multiplayer too (the battle is already Modern)
+	if (bc_modern()) {
+		*(int *)0x00553078 = 5;
+		t_mc_orders = t_mc_views = 0;
+		h_mini_click();
+		CHECK_EQ(t_mc_orders, 0); CHECK_EQ(t_mc_views, 1);
+		CHECK_EQ(*(int *)0x00553078, 5);
+	}
+	else CHECK(!"the battle stays Modern");
+	*(int *)0x00553078 = 0;
+	*(int *)0x00553030 = mp; *(int *)0x0053f238 = paused;
+	o_mini_click = keep;
+	t_bc_end();
+}
 TEST(controls_modern_control_groups)
 {
 	t_bc_battle(TRUE);
@@ -315,6 +367,8 @@ TEST(controls_modern_hooks_go_in)   // Modern's hooks go in on the exe whatever 
 	CHECK_EQ(t_count_lines(log, "battle controls Classic; when hosting a multiplayer game: each player's own\r\n"), 1);
 	CHECK_EQ(t_count_lines(log, "battle controls Classic\r\n"), 1);   // (the whole line: no hook failed)
 	CHECK(!g_bcSet && g_bcOk && o_bc_box != NULL && o_click_order != NULL && o_right_click != NULL);
+	CHECK_EQ(g_off, 0);
+	CHECK(o_mini_click != NULL);   // the minimap click's too, not only in widescreen
 	free(log);
 	t_unmap_game();
 	t_bc_end();
