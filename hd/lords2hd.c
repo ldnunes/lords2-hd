@@ -2071,7 +2071,8 @@ static void stamp_tile(const BYTE *buf, int index, int x, int y)
 #define MAX_SPRITE_SETS 64
 #define SPRITE_SPARE (64 << 20)
 // pal: the palette the 2x art was made with (lords2hd\sprites\<file>.pal, else Base01.256), 6-bit.
-static struct { const BYTE *buf; BYTE *data; BYTE pal[768]; char name[40]; long bytes; DWORD used; } g_spriteSets[MAX_SPRITE_SETS];
+// shadow: the troops' frames' shadow maps made so far (frame_shadow), as many pointers as frames; NULL: none yet.
+static struct { const BYTE *buf; BYTE *data; BYTE pal[768]; char name[40]; long bytes; DWORD used; BYTE **shadow; } g_spriteSets[MAX_SPRITE_SETS];
 
 static void read_palette(const char *path, BYTE *pal)
 {
@@ -2084,6 +2085,9 @@ static void gp_forget(const BYTE *data);
 static void sprite_set_free(int i)
 {
 	gp_forget(g_spriteSets[i].data);
+	if (g_spriteSets[i].shadow) for (int k = 0; k < *(const int *)g_spriteSets[i].data; k++) free(g_spriteSets[i].shadow[k]);
+	free(g_spriteSets[i].shadow);
+	g_spriteSets[i].shadow = NULL;
 	free(g_spriteSets[i].data);
 	g_spriteSets[i].data = NULL;
 	g_spriteSets[i].buf = NULL;
@@ -2240,8 +2244,12 @@ static void seasons_rebind(void)
 // blue-grey on snow, warmer in autumn. The shadow's edge is drawn in other dark entries, partly the shadow
 // over summer grass baked into the art (59-61 near-black greys, 116/176/177 dark greens: the pixels that
 // border the 63s in the unit sheets), which showed as a green-black rim on snow: they count as shadow too.
-// Only a shadow pixel that touches transparency or more shadow on 3 sides counts, so dark spots and
-// outlines inside a figure stay solid; one that touches such a shadow pixel and is near-black in all its
+// Only a shadow pixel that touches transparency or more shadow on 3 sides counts, so small dark spots and
+// outlines inside a figure stay solid. The inner pixels of a bigger dark part (a hood, a belt, the inside of
+// a shield) pass that too, and the ground showed through it, pale on snow: so a patch of such pixels with the
+// figure all round it, nowhere touching transparency or the frame's edge, is part of the figure and stays
+// solid (shadow_map). The shadow seen through a closed gap (between the legs, in a catapult's frame) stays
+// black with it, as without soft shadows. One that touches such a shadow pixel and is near-black in all its
 // HD pixels joins it (a notch or a thin bridge between figure and shadow). The HD art's shadow also runs
 // a little past the 1x mask, into the figure pixels next to it: their near-black HD pixels on the side
 // facing a shadow pixel darken the ground too (troop_shade; a figure pixel brighter than that never does).
@@ -2293,14 +2301,49 @@ static BOOL shadow_core(const BYTE *idx, int w, int h, int r, int c)
 #undef SH_OPEN
 	return n >= 3;
 }
+// A frame's shadow: w x h bytes, 1 where the pixel is shadow (shadow_core) in a patch, joined side to side,
+// that somewhere touches transparency or the frame's edge. NULL: no memory.
+static BYTE *shadow_map(const BYTE *idx, int w, int h)
+{
+	int n = w * h, top = 0;
+	if (w <= 0 || h <= 0) return NULL;
+	BYTE *m = malloc(n); // 1 shadow not reached yet, 2 reached from the outside
+	int *todo = malloc(n * sizeof *todo);
+	if (!m || !todo) { free(m); free(todo); return NULL; }
+	for (int k = 0; k < n; k++) m[k] = (BYTE)shadow_core(idx, w, h, k / w, k % w);
+	for (int k = 0; k < n; k++) {
+		int r = k / w, c = k % w;
+		if (m[k] && (!r || r == h - 1 || !c || c == w - 1 || !idx[k - 1] || !idx[k + 1] || !idx[k - w] || !idx[k + w])) { m[k] = 2; todo[top++] = k; }
+	}
+	while (top) { // (each pixel is put on the list once: it can't overflow)
+		int k = todo[--top], r = k / w, c = k % w;
+		if (c > 0 && m[k - 1] == 1) { m[k - 1] = 2; todo[top++] = k - 1; }
+		if (c < w - 1 && m[k + 1] == 1) { m[k + 1] = 2; todo[top++] = k + 1; }
+		if (r > 0 && m[k - w] == 1) { m[k - w] = 2; todo[top++] = k - w; }
+		if (r < h - 1 && m[k + w] == 1) { m[k + w] = 2; todo[top++] = k + w; }
+	}
+	for (int k = 0; k < n; k++) m[k] = m[k] == 2;
+	free(todo);
+	return m;
+}
+// The shadow map of a set's frame, made the first time and kept until the set is freed, as the stamps queued
+// for bt_flush point at it. Only on the game's thread (stamp_sprite): the flush's threads just read it.
+static const BYTE *frame_shadow(int set, int index, const BYTE *idx, int w, int h)
+{
+	BYTE ***all = &g_spriteSets[set].shadow;
+	if (!*all) *all = calloc(*(const int *)g_spriteSets[set].data, sizeof **all);
+	if (!*all) return NULL;
+	if (!(*all)[index]) (*all)[index] = shadow_map(idx, w, h);
+	return (*all)[index];
+}
 #define SH_FULL 16
 #define SH_HALO_OPEN 32   // a halo pixel touching transparency: the ground as it is
 #define SH_HALO_SHADOW 33 // one touching only the shadow: the ground darkened
 static int lum_px(DWORD q) { return ((q >> 16 & 0xff) * 77 + (q >> 8 & 0xff) * 150 + (q & 0xff) * 29) >> 8; }
 // A troop pixel's soft shadow (above): SH_FULL the whole pixel is shadow, SH_HALO_* a winter halo pixel,
 // else a mask of its HD pixels (bit k: h0[0], h0[1], h1[0], h1[1]) that are the shadow running past the
-// 1x mask, 0 none.
-static int troop_shade(const BYTE *idx, const DWORD *hd, int w, int h, int r, int c)
+// 1x mask, 0 none. map: the frame's shadow_map.
+static int troop_shade(const BYTE *idx, const DWORD *hd, const BYTE *map, int w, int h, int r, int c)
 {
 	const BYTE *p = idx + r * w + c;
 	if (g_shHalo && g_haloIdx[*p]) {
@@ -2309,7 +2352,7 @@ static int troop_shade(const BYTE *idx, const DWORD *hd, int w, int h, int r, in
 		for (int k = 0; k < 4; k++) {
 			int rr = r + dr[k], cc = c + dc[k];
 			BYTE q = rr < 0 || rr >= h || cc < 0 || cc >= w ? 0 : idx[rr * w + cc];
-			BOOL sh = q && shadow_core(idx, w, h, rr, cc);
+			BOOL sh = q && map[rr * w + cc];
 			open[k] = !q || sh;
 			if (!q) shadowOnly = 0;
 			if (open[k]) any = 1; else if (!g_haloIdx[q]) solid = 1;
@@ -2319,17 +2362,17 @@ static int troop_shade(const BYTE *idx, const DWORD *hd, int w, int h, int r, in
 	const DWORD *h0 = hd + (2 * r) * (2 * w) + 2 * c, *h1 = h0 + 2 * w;
 	const DWORD q[4] = { h0[0], h0[1], h1[0], h1[1] };
 	if (g_shadowIdx[*p]) {
-		if (shadow_core(idx, w, h, r, c)) return SH_FULL;
+		if (map[r * w + c]) return SH_FULL;
 		if (lum_px(q[0]) < 32 && lum_px(q[1]) < 32 && lum_px(q[2]) < 32 && lum_px(q[3]) < 32 &&
-			((c > 0 && shadow_core(idx, w, h, r, c - 1)) || (c < w - 1 && shadow_core(idx, w, h, r, c + 1)) ||
-			 (r > 0 && shadow_core(idx, w, h, r - 1, c)) || (r < h - 1 && shadow_core(idx, w, h, r + 1, c))))
+			((c > 0 && map[r * w + c - 1]) || (c < w - 1 && map[r * w + c + 1]) ||
+			 (r > 0 && map[(r - 1) * w + c]) || (r < h - 1 && map[(r + 1) * w + c])))
 			return SH_FULL;
 	}
 	int m = 0;
 	for (int k = 0; k < 4; k++) {
 		if (lum_px(q[k]) >= 28) continue;
 		int ch = c + (k & 1 ? 1 : -1), rv = r + (k & 2 ? 1 : -1); // its neighbours on the side it faces
-		if ((ch >= 0 && ch < w && shadow_core(idx, w, h, r, ch)) || (rv >= 0 && rv < h && shadow_core(idx, w, h, rv, c))) m |= 1 << k;
+		if ((ch >= 0 && ch < w && map[r * w + ch]) || (rv >= 0 && rv < h && map[rv * w + c])) m |= 1 << k;
 	}
 	return m;
 }
@@ -2371,7 +2414,7 @@ static void bt_put(int f, BYTE v, const DWORD *h0, const DWORD *h1, BOOL match, 
 	if (g_btGnd) g_btGnd[f] = kind == BT_GROUND;
 }
 
-typedef struct { const BYTE *idx; const DWORD *hd; int x, y, w, h, kind; } bt_job; // idx NULL: clear w x h
+typedef struct { const BYTE *idx; const DWORD *hd; const BYTE *map; int x, y, w, h, kind; } bt_job; // idx NULL: clear w x h; map: a troop's (frame_shadow)
 #define BT_QUEUE 16384
 static bt_job g_btQ[BT_QUEUE];
 static int g_btQN;
@@ -2406,7 +2449,7 @@ static void bt_apply(const bt_job *j, int r0, int r1)
 				continue;
 			}
 			bt_put(fy * g_frameW + fx, v, h0row + 2 * c, h1row + 2 * c, row[fx] == v, j->kind,
-				j->kind == BT_TROOP && row[fx] == v ? troop_shade(j->idx, j->hd, w, j->h, r, c) : 0);
+				j->kind == BT_TROOP && row[fx] == v ? troop_shade(j->idx, j->hd, j->map, w, j->h, r, c) : 0);
 		}
 	}
 }
@@ -2429,10 +2472,10 @@ static void bt_flush(void)
 	if (g_btLayer && g_back) pool_run((g_frameH + BT_FLUSH_BAND - 1) / BT_FLUSH_BAND, bt_flush_job);
 	g_btQN = 0;
 }
-static void bt_queue(const BYTE *idx, const DWORD *hd, int x, int y, int w, int h, int kind)
+static void bt_queue(const BYTE *idx, const DWORD *hd, const BYTE *map, int x, int y, int w, int h, int kind)
 {
 	if (g_btQN >= BT_QUEUE) bt_flush(); // (in order: what was queued first is done first)
-	g_btQ[g_btQN++] = (bt_job){ idx, hd, x, y, w, h, kind };
+	g_btQ[g_btQN++] = (bt_job){ idx, hd, map, x, y, w, h, kind };
 }
 
 // A frame of the Town Center's ground (g_gndLayer): the picture (vill, frame 0) and the overlays drawn
@@ -2606,8 +2649,9 @@ static void stamp_sprite(const BYTE *buf, int index, int x, int y)
 	if (battle_zoom_on() && !g_btLayer) return;
 	const BYTE *data = NULL, *setPal = NULL;
 	const char *setName = "";
+	int set = 0;
 	for (int i = 0; i < MAX_SPRITE_SETS; i++)
-		if (g_spriteSets[i].buf == buf) { data = g_spriteSets[i].data; setPal = g_spriteSets[i].pal; setName = g_spriteSets[i].name; break; }
+		if (g_spriteSets[i].buf == buf) { set = i; data = g_spriteSets[i].data; setPal = g_spriteSets[i].pal; setName = g_spriteSets[i].name; break; }
 	if (!data || index < 0 || index >= *(const int *)data || !g_back) return;
 	// Off the map a sprite may be drawn under another screen's palette than its art was made with
 	// (map portraits in the Armoury's scroll): then it stays as the game drew it. A new screen is
@@ -2660,9 +2704,11 @@ static void stamp_sprite(const BYTE *buf, int index, int x, int y)
 	if (g_softShadows && battle_zoom_on() && g_btLayer && !g_btGnd) g_btGnd = calloc(g_frameW, g_frameH);
 	int kind = stamp_kind(setName);
 	if (battle_zoom_on() && !g_btGnd) kind = BT_OTHER; // (no memory for the ground marks)
+	const BYTE *map = kind == BT_TROOP ? frame_shadow(set, index, idx, w, h) : NULL;
+	if (kind == BT_TROOP && !map) kind = BT_OTHER; // (nor for the frame's shadow)
 	if (battle_zoom_on() && g_btLayer && !g_ownScroll) { // (the settings scroll is not the battle's: its ground keeps its HD art)
 		rows_dirty(g_btDirty, y, y + h);
-		if (g_btDefer) { bt_queue(idx, hd, x, y, w, h, kind); return; } // during a battlefield redraw: batched (bt_flush)
+		if (g_btDefer) { bt_queue(idx, hd, map, x, y, w, h, kind); return; } // during a battlefield redraw: batched (bt_flush)
 		for (int r = 0; r < h; r++) {
 			int fy = y + r;
 			if (fy < 0 || fy >= g_frameH) continue;
@@ -2673,7 +2719,7 @@ static void stamp_sprite(const BYTE *buf, int index, int x, int y)
 				if (!v || fx < 0 || fx >= g_frameW) continue;
 				const DWORD *h0 = hd + (2 * r) * (2 * w) + 2 * c, *h1 = h0 + 2 * w;
 				if (kind != BT_OTHER) { // soft shadows: the ground kept, troops' shadows darken it (bt_put)
-					bt_put(fy * g_frameW + fx, v, h0, h1, row[fx] == v, kind, kind == BT_TROOP && row[fx] == v ? troop_shade(idx, hd, w, h, r, c) : 0);
+					bt_put(fy * g_frameW + fx, v, h0, h1, row[fx] == v, kind, kind == BT_TROOP && row[fx] == v ? troop_shade(idx, hd, map, w, h, r, c) : 0);
 					continue;
 				}
 				if (row[fx] != v) continue;
@@ -10523,7 +10569,7 @@ static cell_32_t o_cell_32;
 static void __cdecl h_cell_32(const BYTE *buf)
 {
 	if (g_btValid && battle_zoom_on() && g_back && g_btDefer) { // queued, in order with the stamps (bt_flush)
-		bt_queue(NULL, NULL, BLOCK_X + g_back->org, BLOCK_Y, *(short *)0x005c9258, *(short *)0x005aeb70, BT_OTHER);
+		bt_queue(NULL, NULL, NULL, BLOCK_X + g_back->org, BLOCK_Y, *(short *)0x005c9258, *(short *)0x005aeb70, BT_OTHER);
 		rows_dirty(g_btDirty, BLOCK_Y, BLOCK_Y + *(short *)0x005aeb70);
 	}
 	else if (g_btValid && battle_zoom_on() && g_back) {

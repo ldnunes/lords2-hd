@@ -42,7 +42,7 @@ Set `L2HD_TOOLS` to the tools folder if llvm-mingw is not on PATH (as for `hd\bu
 | File | What |
 |---|---|
 | `t_core.c` | the memory guard, the art pack, the upscalers, HD video frames, WAV files and the music cut, CRC-32 |
-| `t_battle.c` | walking distances, Mop-Up, engagement, archers, group routes, the jitter fixes, reading the field's crossings, the battle minimap, the F10 Battles switches |
+| `t_battle.c` | walking distances, Mop-Up, engagement, archers, group routes, the jitter fixes, reading the field's crossings, the battle minimap, soft shadows (a troop's shadow against the dark parts of its figure), the winter battlefields' bare ground, the F10 Battles switches |
 | `t_ai.c` | the battle log's computer AI lines (each group's decisions, the archers' cover count); enemy tactics on Hard: the steady mode, the archers, soldiers helping attacked archers, the melee advancing smoothly and charging together, the crossing assault (parking, the archers' place, the storm, waiting at a jam), soldiers stepping out of burning oil (sieges too); on Legendary: the unit counters, target picks, advancing under fire, regrouping, the archers' target |
 | `t_campaign.c` | the wheat, castle cap and besieged castle fixes |
 | `t_settings.c` | the code's defaults and the shipped ini; F10 changes saved and read back; the README's F10 table |

@@ -1107,6 +1107,142 @@ TEST(minimap_season_off_takes_the_stamps_off)
 	t_ms_done();
 }
 
+/* ================================ soft shadows: what is a troop's shadow (shadow_map, troop_shade) */
+
+// A 12 x 9 figure: '.' transparent, 'o' the figure, '#' shadow black (63), ',' the shadow's edge colour (61).
+// Left a hood's black, all inside the figure; right a shadow on the ground, open to the right.
+static const char *t_shFig[9] = {
+	"............",
+	".oooooo.....",
+	".o####o.....",
+	".o####o.....",
+	".o####o.###.",
+	".oooooo####.",
+	".oooooo####.",
+	"..oooo.,##..",
+	"............",
+};
+static void t_sh_make(const char *const *fig, int w, int h, BYTE *idx, DWORD *hd, DWORD black)
+{
+	for (int k = 0; k < w * h; k++) {
+		char c = fig[k / w][k % w];
+		idx[k] = c == '.' ? 0 : c == '#' ? 63 : c == ',' ? 61 : 200;
+		DWORD px = c == '#' || c == ',' ? black : 0x00c08040;
+		for (int j = 0; j < 4; j++) hd[(2 * (k / w) + j / 2) * 2 * w + 2 * (k % w) + j % 2] = px;
+	}
+}
+
+TEST(soft_shadow_black_inside_a_figure_is_not_shadow)
+{
+	BYTE idx[12 * 9]; DWORD hd[4 * 12 * 9];
+	t_sh_make(t_shFig, 12, 9, idx, hd, 0x00101010);
+	CHECK(shadow_core(idx, 12, 9, 3, 3));                       // the pixel's own neighbours can't tell
+	BYTE *m = shadow_map(idx, 12, 9);
+	REQUIRE(m);
+	for (int r = 0; r < 9; r++) for (int c = 0; c < 7; c++) CHECK_EQ(m[r * 12 + c], 0); // the hood, all of it
+	CHECK_EQ(m[5 * 12 + 8], 1);                                 // the shadow: its middle, and where it touches transparency
+	CHECK_EQ(m[4 * 12 + 9], 1);
+	BOOL halo = g_shHalo;
+	for (g_shHalo = 0; g_shHalo < 2; g_shHalo++) {              // not its rim either, nor the figure's pixels beside it
+		for (int r = 1; r < 6; r++) for (int c = 1; c < 6; c++) CHECK_EQ(troop_shade(idx, hd, m, 12, 9, r, c), 0);
+		CHECK_EQ(troop_shade(idx, hd, m, 12, 9, 5, 8), SH_FULL);
+	}
+	g_shHalo = halo;
+	free(m);
+}
+
+TEST(soft_shadow_rim_joins_only_a_real_shadow)
+{
+	// (3, 3) and (3, 9) are corners: shadow colours with two solid neighbours, so not shadow by themselves
+	static const char *fig[7] = {
+		"..............",
+		".ooooooo......",
+		".ooooooo......",
+		".oo###oo.o##..",
+		".oo###oooo##..",
+		".ooooooo.o##..",
+		"..............",
+	};
+	BYTE idx[14 * 7]; DWORD hd[4 * 14 * 7];
+	t_sh_make(fig, 14, 7, idx, hd, 0x00101010);
+	idx[3 * 14 + 9] = 63;                                       // an edge pixel of the open one: transparency left and above
+	idx[4 * 14 + 9] = 63;                                       // a notch: figure to the left, shadow round it
+	BYTE *m = shadow_map(idx, 14, 7);
+	REQUIRE(m);
+	BOOL halo = g_shHalo;
+	g_shHalo = FALSE;
+	for (int c = 3; c < 6; c++) CHECK_EQ(troop_shade(idx, hd, m, 14, 7, 3, c), 0);
+	CHECK_EQ(troop_shade(idx, hd, m, 14, 7, 4, 10), SH_FULL);
+	CHECK_EQ(m[5 * 14 + 9], 0);                                 // the figure's pixel under the notch is the figure's
+	idx[5 * 14 + 9] = 61;                                       // the same pixel as shadow, dark and beside the shadow: it joins
+	for (int j = 0; j < 4; j++) hd[(10 + j / 2) * 28 + 18 + j % 2] = 0x00101010;
+	free(m);
+	m = shadow_map(idx, 14, 7);
+	REQUIRE(m);
+	CHECK_EQ(troop_shade(idx, hd, m, 14, 7, 5, 9), SH_FULL);
+	g_shHalo = halo;
+	free(m);
+}
+
+TEST(soft_shadow_reaches_through_the_whole_patch_and_the_frames_edge_is_open)
+{
+	// one patch that winds in from its single open pixel; one at the frame's edge; one that only meets a
+	// transparent pixel corner to corner, which is not touching it
+	static const char *fig[8] = {
+		"oooooooooooooo",
+		"o####oooooo###",
+		"o####oooooo###",
+		"oo##ooooooo###",
+		"oo##ooo##ooooo",
+		"oo##ooo##ooooo",
+		"oo##ooooo.oooo",
+		"oo..oooooooooo",
+	};
+	BYTE idx[14 * 8]; DWORD hd[4 * 14 * 8];
+	t_sh_make(fig, 14, 8, idx, hd, 0x00101010);
+	BYTE *m = shadow_map(idx, 14, 8);
+	REQUIRE(m);
+	int far_ = 0, edge = 0, corner = 0;
+	for (int k = 0; k < 14 * 8; k++) {
+		int r = k / 14, c = k % 14;
+		CHECK(m[k] <= 1 && (!m[k] || shadow_core(idx, 14, 8, r, c)));
+		if (r <= 2 && c >= 1 && c <= 4) far_ += m[k];
+		if (c >= 11) edge += m[k];
+		if (c >= 7 && c <= 8) corner += m[k];
+	}
+	CHECK(far_ > 0);
+	CHECK(edge > 0);
+	CHECK_EQ(corner, 0);
+	free(m);
+	CHECK(!shadow_map(idx, 0, 8));
+}
+
+TEST(soft_shadow_maps_are_kept_and_go_with_their_set)
+{
+	int one = 4 + 12 * 9 + 4 * 4 * 12 * 9, head = 4 + 4 * 2, slot = -1;
+	for (int i = 0; i < MAX_SPRITE_SETS; i++) if (!g_spriteSets[i].data && !g_spriteSets[i].buf) { slot = i; break; }
+	REQUIRE(slot >= 0);
+	BYTE *d = calloc(1, head + 2 * one);
+	*(int *)d = 2;
+	for (int f = 0; f < 2; f++) {
+		((int *)d)[1 + f] = head + f * one;
+		BYTE *p = d + head + f * one;
+		*(WORD *)p = 12; *(WORD *)(p + 2) = 9;
+		DWORD hd[4 * 12 * 9];                                   // (the pixels aren't needed here)
+		t_sh_make(t_shFig, 12, 9, p + 4, hd, 0);
+	}
+	g_spriteSets[slot].data = d;
+	CHECK(!g_spriteSets[slot].shadow);
+	const BYTE *idx = d + head + one + 4, *m = frame_shadow(slot, 1, idx, 12, 9);
+	REQUIRE(m);
+	CHECK_EQ(m[5 * 12 + 8], 1);
+	CHECK(frame_shadow(slot, 1, idx, 12, 9) == m);              // the same one: queued stamps point at it
+	CHECK(!g_spriteSets[slot].shadow[0]);                       // only the frames that were drawn
+	sprite_set_free(slot);
+	CHECK(!g_spriteSets[slot].shadow && !g_spriteSets[slot].data);
+	sprite_set_free(slot);                                      // (an empty slot)
+}
+
 /* ================================ patches on a seasonal battlefield (gp_ground) */
 
 // A sheet of n 32x32 frames with a bare look of each (snow 0x00a0a0a0, bare 0x00404040; frame 1 has no bare
