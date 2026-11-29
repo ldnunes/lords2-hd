@@ -8,15 +8,34 @@
 # The patch already picks lords2hd\sprites\<sheet>_<season>.bin by the season (season_name in
 # hd\lords2hd.c) when Seasons is on, so DO NOT write these into a game's lords2hd\sprites folder
 # before the art is approved: they would show in campaign battles at once.
-# usage: season_battle.py <lords2hd.pak or a folder of t32_*.bin> <out folder> [-preview]
-#   writes <out>\<sheet>_<season>.bin for spring, autumn, winter; -preview also writes
-#   <out>\preview\<sheet>.png: the sheet in summer | spring | autumn | winter, side by side.
-# Needs Python with numpy (and Pillow for -preview).
+# Winter has two looks of every tile with grass on it: snow, and bare (frosted dead grass on frozen earth).
+# The patch blends them by a pattern fixed to the battlefield (gp_ground in hd\lords2hd.c), so the bare
+# patches run across tiles and never repeat. Drawn into the tiles instead they could only be stamps of one
+# cell: a map's open ground is 16 grass tiles laid at random. The winter file keeps the game's frames first,
+# then the bare looks, with a short header after the frame table that also says how much is bare.
+# The colours come from measuring every lord's troops against the ground (CIELAB): half their outline is
+# near-black and a quarter steel or white cloth (L* about 78). On snow at L* 72 the pale parts melted into
+# it; on dark mud (L* 30) the dark troops do. So the snow is a softer, colder grey, L* about 62, and the
+# bare ground is frosty, L* about 50, and only ever a part of the field.
+# usage: season_battle.py <lords2hd.pak or a folder of t32_*.bin> <out folder> [-winter light|medium|heavy] [-preview]
+#   writes <out>\<sheet>_<season>.bin for spring, autumn, winter; -winter: how much snow (default medium);
+#   -preview also writes <out>\preview\<sheet>.png: the sheet in summer | spring | autumn | winter | bare
+#   winter, side by side.
+# Needs Python with numpy and scipy (and Pillow for -preview).
 import sys, os, struct
 import numpy as np
 
 SHEETS = ['t32_bat1', 't32_stn1', 't32_stn2', 't32_wod1', 't32_wod2']
 SEASONS = ['spring', 'autumn', 'winter']
+
+# The winter looks: the snow's two colours (its shaded and its lit parts) and the share of the open ground
+# that is bare.
+WINTER = {
+    'light':  dict(cold=(0.505, 0.570, 0.655), white=(0.770, 0.835, 0.915), bare=0.34),
+    'medium': dict(cold=(0.515, 0.582, 0.670), white=(0.785, 0.852, 0.935), bare=0.22),
+    'heavy':  dict(cold=(0.565, 0.632, 0.720), white=(0.835, 0.895, 0.970), bare=0.10),
+}
+winter_look = WINTER['medium']
 
 def read_sheets(src):
     """{sheet: bytes} from a pak (v2: magic, count, index offset, version; 56-byte entries) or a folder"""
@@ -111,8 +130,29 @@ def mix(a, b, w): return a * (1 - w[..., None]) + b * w[..., None]
 
 WOODS = {'t32_bat1'}  # the sheets with woods; in the castle sheets dark blue-green is grass in a wall's shadow
 
-def season_rgb(rgb, season, sheet='t32_bat1'):
-    """rgb: float 0..1, (..., 3) -> the season's colours"""
+def bare_ground(L, snow):
+    """frozen ground where the snow is thin: cold grey-brown earth in the grass's gaps, frosted dead grass
+    on its blades, and a little snow still lying on the brightest of them"""
+    earth = np.array([0.370, 0.350, 0.325]); grass = np.array([0.565, 0.545, 0.490])
+    k = smooth(0.08, 0.34, L)[..., None]
+    g = earth * (1 - k) + grass * k
+    t = 0.75 * smooth(0.24, 0.42, L)[..., None]
+    return g * (1 - t) + snow * t
+
+def open_ground(green, leaf):
+    """where the bare look may show, 0..1: the green that isn't leaves. In a woods tile the sunlit leaves are
+    as green as grass: there only green in one piece counts (the tile's edge counts as more of the same, so
+    open ground still joins the next tile)"""
+    w = (green * (1 - leaf)).astype(np.float32)
+    if float(leaf.mean()) <= 0.15: return w
+    from scipy import ndimage
+    n = 8
+    m = np.pad((green > 0.5) & (leaf < 0.3), n, mode='edge')
+    m = ndimage.binary_dilation(ndimage.binary_opening(m, iterations=4), iterations=1)
+    return w * m[n:-n, n:-n]
+
+def season_rgb(rgb, season, sheet='t32_bat1', bare=False):
+    """rgb: float 0..1, (..., 3) -> the season's colours; bare (winter): the look where the snow is thin"""
     h, s, v, green, water, grey, leaf, straw = weights(rgb)
     woods = float(leaf.mean()) > 0.15  # a woods tile: its black is the depth between the trees, not a cast shadow
     if sheet not in WOODS:
@@ -138,7 +178,7 @@ def season_rgb(rgb, season, sheet='t32_bat1'):
     elif season == 'winter':
         # snow on the grass, its brightness following the grass's (its shading stays); the woods stay dark
         # and blue-grey under the trees, snow on the sunlit tops of the leaves
-        cold = np.array([0.70, 0.77, 0.90]); white = np.array([0.95, 0.97, 1.0])
+        cold = np.array(winter_look['cold']); white = np.array(winter_look['white'])
         # gain 1.1: more made the grass tiles' small differences in brightness show as bands in the snow; and
         # each tile's snow is evened out to the open field's mean grass brightness (0.199; tiles differ by ~0.017,
         # which on white showed every tile with a hut or a rock on it as a square of another white)
@@ -146,12 +186,18 @@ def season_rgb(rgb, season, sheet='t32_bat1'):
         shift = float(np.clip(0.199 - L[g].mean(), -0.04, 0.04)) * float(smooth(0.05, 0.25, g.mean())) if g.any() else 0.0
         k = np.clip(0.70 + 1.1 * (L + shift - 0.12), 0.45, 1.0) * (1 - 0.12 * leaf)
         t = smooth(0.55, 0.95, k)[..., None]
-        snow = k[..., None] * (cold * (1 - t) + white * t)
+        snow = (0.30 + 0.70 * k)[..., None] * (cold * (1 - t) + white * t)
+        if bare:
+            b = (open_ground(green, leaf) if sheet in WOODS else 1 - leaf)[..., None]
+            snow = snow * (1 - b) + bare_ground(L + shift, snow) * b
         shade = np.array([0.30, 0.36, 0.45]) * (0.55 + 2.2 * v)[..., None] + rgb * 0.25
+        if bare:   # (the grass's darkest gaps: dark earth, not the snow's blue shade)
+            shade = shade * (1 - b) + (np.array([0.215, 0.205, 0.190]) * (0.8 + 2.2 * v)[..., None] + rgb * 0.1) * b
         out = mix(out, mix(shade, snow, smooth(0.07, 0.22, v) * (1 - 0.25 * leaf)), green)
         out = mix(out, from_hsv(h + 8, s * 0.55, v * 0.80), water)  # dark grey winter water (not frozen)
         # stone, rock, wood and thatch: colder, with snow on the brightest (sunlit, upward) faces
         rest = (1 - green - water)[..., None]
+        white = np.array([0.95, 0.97, 1.0])
         cool = rgb * np.array([0.94, 0.97, 1.03])
         dust = (smooth(0.50, 0.80, L) * (0.35 + 0.35 * grey))[..., None]
         out = out * (1 - rest) + (cool * (1 - dust) + white * dust) * rest
@@ -166,6 +212,7 @@ def season_rgb(rgb, season, sheet='t32_bat1'):
         # half of a hut's roof, which left the roofs half white, half brown)
         roof = thatch_mask(h, s, v, green, straw)
         if roof.any():
+            cold, white = np.array([0.70, 0.77, 0.90]), np.array([0.95, 0.97, 1.0])
             kr = np.clip(0.40 + 0.95 * L, 0.35, 1.0)
             tr = smooth(0.55, 0.95, kr)[..., None]
             out = mix(out, kr[..., None] * (cold * (1 - tr) + white * tr), 0.85 * roof)
@@ -183,7 +230,7 @@ def wet_maps(rgb, sheet, frame):
     from scipy import ndimage
     h, s, v, green, water, grey, leaf, straw = weights(rgb)
     wm = water > 0.5
-    bank = np.zeros(rgb.shape[:2], np.float32); rim = np.zeros_like(bank); marsh = np.zeros_like(bank)
+    bank = np.zeros(rgb.shape[:2], np.float32); rim = np.zeros_like(bank); marsh = np.zeros_like(bank); shelf = np.zeros_like(bank)
     if wm.any() and not wm.all():
         dl = ndimage.distance_transform_edt(~wm)           # land: 2x pixels to the nearest water
         # water: 2x pixels to the nearest land; beside the bridge only grass counts as shore, so its timbers
@@ -191,10 +238,16 @@ def wet_maps(rgb, sheet, frame):
         dw = ndimage.distance_transform_edt(~(green > 0.3) if frame in BRIDGE.get(sheet, ()) else wm)
         bank = (1 - smooth(3.0, 14.0, dl)) * ~wm * green * (1 - leaf)
         rim = (1 - smooth(1.0, 4.5, dw)) * wm                # narrow: water still blocks, so no stream may look frozen over
+        # (winter) thin ice a little further out, see wet_season: only on wide water, so a stream or a ditch
+        # keeps as much open water as before. Wide: a 25 px disc fits (the tile's edge counts as more of the same)
+        n = 26
+        wide = ndimage.distance_transform_edt(np.pad(wm, n, mode='edge')) > 12.5
+        wide = (ndimage.distance_transform_edt(~wide) < 13.0)[n:-n, n:-n] if wide.any() else np.zeros_like(wm)
+        shelf = (1 - smooth(3.5, 7.0, dw)) * wm * wide
     if frame in MARSH.get(sheet, ()):
         dark = (1 - smooth(0.07, 0.16, v)) * lit_mask(v)
         marsh = np.clip(ndimage.gaussian_filter(dark.astype(np.float32), 2.0, mode='nearest') * 1.6, 0, 1)
-    return bank, rim, marsh
+    return bank, rim, marsh, shelf
 
 def lit_mask(v): return smooth(0.006, 0.02, v)
 
@@ -202,7 +255,7 @@ def mud(L, base, lo=0.6, gain=1.5):
     """earth with the original's texture: base colour scaled by the pixel's own brightness"""
     return np.clip(np.asarray(base) * (lo + gain * L)[..., None], 0, 1)
 
-def wet_season(out, rgb, season, bank, rim, marsh):
+def wet_season(out, rgb, season, bank, rim, marsh, shelf):
     """the season's look where it is wet, over the season's base colours"""
     L = luma(rgb)
     glint = smooth(0.35, 0.60, L) * marsh                  # the light specks in the marsh: standing water
@@ -210,13 +263,15 @@ def wet_season(out, rgb, season, bank, rim, marsh):
         # banks: the snow broken by frozen mud, more mud in the grass's dark gaps; river edges: a rim of ice,
         # the middle stays open; marsh: frozen puddles (pale ice) in the middle, mud round them
         m = bank * (0.55 + 0.45 * (1 - smooth(0.15, 0.30, L)))
-        out = mix(out, mud(L, [0.30, 0.25, 0.20]), m)
-        ice = np.clip(np.array([0.74, 0.80, 0.86]) * (0.82 + 0.5 * L)[..., None], 0, 1)
+        out = mix(out, mud(L, [0.34, 0.30, 0.255], 0.7, 1.4), m)
+        ice = np.clip(np.array([0.70, 0.77, 0.84]) * (0.82 + 0.5 * L)[..., None], 0, 1)
+        # (the shelf: broken by the water's own ripples, dark water showing between; never the whole stream)
+        out = mix(out, ice * 0.88, shelf * 0.45 * smooth(0.12, 0.30, L))
         out = mix(out, ice, rim * 0.75)
-        core = smooth(0.75, 0.98, marsh)
-        out = mix(out, mud(L, [0.26, 0.22, 0.18]), marsh * (1 - core))
-        frozen = np.clip(np.array([0.48, 0.54, 0.60]) * (0.75 + 2.2 * L)[..., None], 0, 1)   # dark ice, the patch's texture showing
-        out = mix(out, mix(frozen, np.array([0.92, 0.95, 1.0]) + 0 * out, glint), core * 0.85)
+        core = smooth(0.80, 1.0, marsh)
+        out = mix(out, mud(L, [0.40, 0.365, 0.315], 0.75, 1.3), marsh * (1 - core) * 0.9)
+        frozen = np.clip(np.array([0.50, 0.57, 0.645]) * (0.72 + 1.5 * L)[..., None], 0, 1)   # grey-blue ice with the patch's texture
+        out = mix(out, mix(frozen, np.array([0.80, 0.85, 0.92]) + 0 * out, glint), core * 0.75)
     elif season == 'autumn':
         # banks: damp grass that stays greener, a strip of wet earth at the water; marsh: dark mud, the water
         # in it catching the light
@@ -239,17 +294,72 @@ def hsv_tuple(rgb, hue, sat, val):
     h, s, v = hsv(rgb)
     return h + (hue - h) * 0.3, np.clip(s * sat, 0, 1), np.clip(v * val, 0, 1)
 
-def recolour_sheet(b, season, sheet=''):
+def recolour_sheet(b, season, sheet='', bare=False):
     out = bytearray(b)
     for frame, w, h, p in frames(b):
         px = np.frombuffer(b, np.uint8, w * h * 16, p).reshape(2 * h, 2 * w, 4)
         rgb = px[..., 2::-1].astype(np.float32) / 255
-        new = season_rgb(rgb, season, sheet)
+        new = season_rgb(rgb, season, sheet, bare)
         new = wet_season(new, rgb, season, *wet_maps(rgb, sheet, frame))
         o = px.copy()
         o[..., 2::-1] = np.round(new * 255).astype(np.uint8)
         out[p:p + w * h * 16] = o.tobytes()
     return bytes(out)
+
+# The winter patches' pattern, as hd\lords2hd.c computes it (gp_corner, gp_noise, gp_field).
+GP_MAGIC = 0x50473242
+
+def gp_noise(x, y, wave, seed):
+    x = np.asarray(x, np.float64) / wave; y = np.asarray(y, np.float64) / wave
+    ix = np.floor(x).astype(np.int64); iy = np.floor(y).astype(np.int64)
+    tx = x - ix; ty = y - iy
+    tx = tx * tx * (3 - 2 * tx); ty = ty * ty * (3 - 2 * ty)
+    def corner(cx, cy):
+        h = (cx * 374761393 + cy * 668265263 + seed * 2246822519) & 0xffffffff
+        h = ((h ^ (h >> 13)) * 1274126177) & 0xffffffff
+        return ((h ^ (h >> 16)) & 0xffff) / 32767.5 - 1
+    a, b, c, d = corner(ix, iy), corner(ix + 1, iy), corner(ix, iy + 1), corner(ix + 1, iy + 1)
+    return (a + (b - a) * tx) * (1 - ty) + (c + (d - c) * tx) * ty
+
+def gp_field(x, y):
+    """the pattern at battlefield positions in HD pixels (64 a cell)"""
+    return gp_noise(x, y, 430, 1) + 0.55 * gp_noise(x, y, 170, 2) + 0.30 * gp_noise(x, y, 62, 3) + 0.16 * gp_noise(x, y, 27, 4)
+
+def gp_level(share):
+    """the level above which `share` of an 80 x 80 cell battlefield lies"""
+    y, x = np.mgrid[0:80 * 64:8, 0:80 * 64:8]
+    return float(np.quantile(gp_field(x, y), 1 - share))
+
+def two_looks(a, b, share):
+    """one sheet from two looks of it: a's frames as they are, then b's of the tiles that differ"""
+    n = struct.unpack_from('<I', a)[0]
+    offs = struct.unpack_from('<%dI' % n, a, 4)
+    head = 4 + 4 * 2 * n + 16
+    table, body = [0] * (2 * n), bytearray()
+    for src, base in ((a, 0), (b, n)):
+        for i, o in enumerate(offs):
+            if not o: continue
+            w, h = struct.unpack_from('<HH', src, o)
+            data = src[o:o + 4 + w * h * 17]
+            if base and data == a[o:o + len(data)]: continue   # no grass on it: the same either way
+            table[base + i] = head + len(body)
+            body += data
+    return struct.pack('<I', 2 * n) + struct.pack('<%dI' % (2 * n), *table) + \
+        struct.pack('<IIii', GP_MAGIC, n, round(1000 * gp_level(share)), 0) + bytes(body)
+
+def check_two_looks(a, two):
+    """the game's frames come first, their sizes and 1x indices as in the sheet they came from"""
+    n = struct.unpack_from('<I', a)[0]
+    assert struct.unpack_from('<I', two)[0] == 2 * n
+    assert struct.unpack_from('<II', two, 4 + 4 * 2 * n) == (GP_MAGIC, n)
+    ta, tt = struct.unpack_from('<%dI' % n, a, 4), struct.unpack_from('<%dI' % (2 * n), two, 4)
+    assert next(o for o in tt if o) == 4 + 4 * 2 * n + 16
+    for i, o in enumerate(ta):
+        assert bool(o) == bool(tt[i])
+        for t in (tt[i], tt[n + i]):
+            if not t: continue
+            w, h = struct.unpack_from('<HH', a, o)
+            assert two[t:t + 4 + w * h] == a[o:o + 4 + w * h]
 
 def check_same_frames(a, b):
     """the frame table and the 1x indices must stay byte for byte"""
@@ -276,9 +386,15 @@ def sheet_png(b):
     return Image.fromarray(sheet)
 
 def main():
+    global winter_look
     args = sys.argv[1:]
     preview = '-preview' in args
     args = [a for a in args if a != '-preview']
+    if '-winter' in args:
+        i = args.index('-winter')
+        if args[i + 1] not in WINTER: raise SystemExit('-winter: ' + ', '.join(WINTER))
+        winter_look = WINTER[args[i + 1]]
+        del args[i:i + 2]
     src, dst = args[:2]
     os.makedirs(dst, exist_ok=True)
     sheets = read_sheets(src)
@@ -289,14 +405,20 @@ def main():
         for season in SEASONS:
             out = recolour_sheet(b, season, n)
             check_same_frames(b, out)
-            with open(os.path.join(dst, '%s_%s.bin' % (n, season)), 'wb') as f: f.write(out)
             made[season] = out
-        print('%s: %d bytes x %d seasons' % (n, len(b), len(SEASONS)))
+            if season == 'winter':
+                made['bare'] = recolour_sheet(b, season, n, True)
+                check_same_frames(b, made['bare'])
+                two = two_looks(out, made['bare'], winter_look['bare'])
+                check_two_looks(b, two)
+                out = two
+            with open(os.path.join(dst, '%s_%s.bin' % (n, season)), 'wb') as f: f.write(out)
+        print('%s: %d bytes x %d seasons, winter with its bare looks %d' % (n, len(b), len(SEASONS), len(two)))
         if preview:
             from PIL import Image
             os.makedirs(os.path.join(dst, 'preview'), exist_ok=True)
-            ims = [sheet_png(made[s]) for s in ('summer', 'spring', 'autumn', 'winter')]
-            W = sum(i.width for i in ims) + 8 * 3
+            ims = [sheet_png(made[s]) for s in ('summer', 'spring', 'autumn', 'winter', 'bare')]
+            W = sum(i.width for i in ims) + 8 * (len(ims) - 1)
             pv = Image.new('RGB', (W, ims[0].height), (20, 20, 20)); x = 0
             for i in ims: pv.paste(i, (x, 0)); x += i.width + 8
             pv.save(os.path.join(dst, 'preview', n + '.png'))

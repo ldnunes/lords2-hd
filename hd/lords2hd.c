@@ -2080,8 +2080,10 @@ static void read_palette(const char *path, BYTE *pal)
 	if (f) afclose(f);
 }
 
+static void gp_forget(const BYTE *data);
 static void sprite_set_free(int i)
 {
+	gp_forget(g_spriteSets[i].data);
 	free(g_spriteSets[i].data);
 	g_spriteSets[i].data = NULL;
 	g_spriteSets[i].buf = NULL;
@@ -2460,6 +2462,131 @@ static BOOL gnd_alloc(void)
 	return TRUE;
 }
 
+// Patches on a seasonal battlefield: a season's tile sheet can hold each frame twice, the second half as
+// the tile looks where the snow is thin (frozen earth and dead grass; tools\season_battle.py). The two are
+// blended by a pattern fixed to the battlefield, not to the tile, so a patch runs over as many cells as it
+// likes, nothing repeats and nothing moves when the view scrolls. Both halves join their neighbours and the
+// pattern is continuous, so there are no seams. Only the picture: the cells' kinds and the game's rules
+// aren't touched. Four ints follow the frame table of such a sheet: GP_MAGIC, the game's frame count n
+// (frame i's other look is i + n; none: the tile is the same everywhere), the pattern's level x 1000 (the
+// higher, the fewer patches) and 0. Without them (every other sheet) nothing here applies.
+// A cell that is all one look uses that look's pixels as they are; one on a patch's edge is blended once and
+// kept (16 KB) until its set is freed: the stamps queued for bt_flush point at it.
+#define GP_MAGIC 0x50473242            // "B2GP"
+#define GP_CELLS 128                   // (a battlefield is at most 96 cells a side)
+#define GP_BITE 1.6f                   // how far bright blades (snow on top) reach into a patch, dark gaps out of it
+#define GP_BITE_MAX 0.15f              // (the brightness difference, of 1, that counts at most)
+#define GP_SOFT 0.10f                  // half the width of the blend
+enum { GP_NEW, GP_PLAIN, GP_BARE, GP_MIXED };
+static struct { const BYTE *data; DWORD *mix; short frame; BYTE state; } g_gpCell[GP_CELLS][GP_CELLS];
+static int g_gpCol = -1, g_gpRow;      // the battlefield cell whose ground is being stamped (h_cell_32), or -1
+
+// The header of a sheet with two looks, or NULL. (Only where the first frame's offset leaves room for it:
+// a sheet without one is never read past its end.)
+static const int *gp_head(const BYTE *data)
+{
+	int count = data ? *(const int *)data : 0, first = 0;
+	if (count < 2 || count > 4096) return NULL;
+	for (int i = 0; i < count && !first; i++) first = ((const int *)data)[1 + i];
+	const int *h = (const int *)(data + 4 + 4 * count);
+	return first == 4 + 4 * count + 16 && h[0] == GP_MAGIC && h[1] * 2 == count ? h : NULL;
+}
+
+// Value noise (-1..1): a grid `wave` HD pixels wide, blended smoothly between its corners.
+static float gp_corner(int x, int y, unsigned seed)
+{
+	unsigned h = (unsigned)x * 374761393u + (unsigned)y * 668265263u + seed * 2246822519u;
+	h = (h ^ h >> 13) * 1274126177u;
+	return (float)((h ^ h >> 16) & 0xffff) / 32767.5f - 1.0f;
+}
+static float gp_noise(float x, float y, float wave, unsigned seed)
+{
+	x /= wave; y /= wave;
+	int ix = (int)floorf(x), iy = (int)floorf(y);
+	float tx = x - ix, ty = y - iy;
+	tx = tx * tx * (3 - 2 * tx); ty = ty * ty * (3 - 2 * ty);
+	float a = gp_corner(ix, iy, seed), b = gp_corner(ix + 1, iy, seed), c = gp_corner(ix, iy + 1, seed), d = gp_corner(ix + 1, iy + 1, seed);
+	return (a + (b - a) * tx) * (1 - ty) + (c + (d - c) * tx) * ty;
+}
+// The pattern at a battlefield position in HD pixels (64 a cell): big shapes, broken up by smaller ones.
+static float gp_field(int x, int y)
+{
+	return gp_noise((float)x, (float)y, 430, 1) + 0.55f * gp_noise((float)x, (float)y, 170, 2) +
+		0.30f * gp_noise((float)x, (float)y, 62, 3) + 0.16f * gp_noise((float)x, (float)y, 27, 4);
+}
+
+// How bare (0..1) an HD pixel is: f the pattern above its level, lum the snow look's brightness there (0..255).
+static float gp_weight(float f, int lum)
+{
+	float bite = (lum - 150) / 255.0f;
+	bite = bite < -GP_BITE_MAX ? -GP_BITE_MAX : bite > GP_BITE_MAX ? GP_BITE_MAX : bite;
+	float t = (f - GP_BITE * bite) / (2 * GP_SOFT) + 0.5f;
+	t = t < 0 ? 0 : t > 1 ? 1 : t;
+	return t * t * (3 - 2 * t);
+}
+
+// The 64 x 64 HD pixels of the battlefield cell g_gpCol, g_gpRow: `plain` (frame `index` of `data`, w x h)
+// with the patches in it.
+static const DWORD *gp_ground(const BYTE *data, int index, int w, int h, const DWORD *plain)
+{
+	if (g_gpCol < 0 || g_gpCol >= GP_CELLS || g_gpRow < 0 || g_gpRow >= GP_CELLS || w != 32 || h != 32) return plain;
+	const int *head = gp_head(data);
+	if (!head || index >= head[1] || ((const int *)data)[1 + index + head[1]] <= 0) return plain;
+	const BYTE *p = data + ((const int *)data)[1 + index + head[1]];
+	if (*(const WORD *)p != 32 || *(const WORD *)(p + 2) != 32) return plain;
+	const DWORD *bare = (const DWORD *)(p + 4 + 32 * 32);
+	int r = g_gpRow, c = g_gpCol;
+	BYTE state = g_gpCell[r][c].data == data && g_gpCell[r][c].frame == index ? g_gpCell[r][c].state : GP_NEW;
+	if (state == GP_NEW) {
+		float grid[17][17], lo = 9, hi = -9, level = head[2] / 1000.0f;
+		for (int y = 0; y < 17; y++) for (int x = 0; x < 17; x++) {
+			float f = grid[y][x] = gp_field(c * 64 + x * 4, r * 64 + y * 4) - level;
+			lo = min(lo, f);
+			hi = max(hi, f);
+		}
+		const float band = GP_BITE * GP_BITE_MAX + GP_SOFT;   // beyond this, gp_weight is 0 or 1 whatever the brightness
+		state = hi <= -band ? GP_PLAIN : lo >= band ? GP_BARE : GP_MIXED;
+		if (state == GP_MIXED) {
+			DWORD *m = g_gpCell[r][c].mix;
+			if (!m) m = g_gpCell[r][c].mix = malloc(64 * 64 * 4);
+			if (!m) return plain;
+			DWORD least = 256, most = 0;
+			for (int y = 0; y < 64; y++) for (int x = 0; x < 64; x++) {
+				const float *u = &grid[y >> 2][x >> 2], *v = &grid[(y >> 2) + 1][x >> 2];
+				float tx = (x & 3) / 4.0f, ty = (y & 3) / 4.0f;
+				float f = (u[0] + (u[1] - u[0]) * tx) * (1 - ty) + (v[0] + (v[1] - v[0]) * tx) * ty;
+				DWORD a = plain[y * 64 + x], b = bare[y * 64 + x];
+				DWORD k = (DWORD)(gp_weight(f, lum_px(a)) * 256);
+				least = min(least, k);
+				most = max(most, k);
+				DWORD rb = ((a & 0xff00ff) * (256 - k) + (b & 0xff00ff) * k) >> 8 & 0xff00ff;
+				DWORD g = ((a >> 8 & 0xff) * (256 - k) + (b >> 8 & 0xff) * k) & 0xff00;
+				m[y * 64 + x] = (a & 0xff000000) | rb | g;
+			}
+			if (!most || least == 256) { // all one look after all: nothing to keep
+				free(m);
+				g_gpCell[r][c].mix = NULL;
+				state = most ? GP_BARE : GP_PLAIN;
+			}
+		}
+		g_gpCell[r][c].data = data;
+		g_gpCell[r][c].frame = (short)index;
+		g_gpCell[r][c].state = state;
+	}
+	return state == GP_MIXED ? g_gpCell[r][c].mix : state == GP_BARE ? bare : plain;
+}
+
+// A set is let go: what was made from it too.
+static void gp_forget(const BYTE *data)
+{
+	if (!data) return;
+	for (int r = 0; r < GP_CELLS; r++) for (int c = 0; c < GP_CELLS; c++) {
+		if (g_gpCell[r][c].data != data) continue;
+		free(g_gpCell[r][c].mix);
+		memset(&g_gpCell[r][c], 0, sizeof g_gpCell[r][c]);
+	}
+}
+
 static void stamp_sprite(const BYTE *buf, int index, int x, int y)
 {
 	if (stamp_record(buf, index, x, y, 1)) return;
@@ -2529,6 +2656,7 @@ static void stamp_sprite(const BYTE *buf, int index, int x, int y)
 	int w = *(const WORD *)p, h = *(const WORD *)(p + 2);
 	const BYTE *idx = p + 4;
 	const DWORD *hd = (const DWORD *)(idx + w * h);
+	if (g_gpCol >= 0) hd = gp_ground(data, index, w, h, hd); // the battlefield's ground: the season's patches
 	if (g_softShadows && battle_zoom_on() && g_btLayer && !g_btGnd) g_btGnd = calloc(g_frameW, g_frameH);
 	int kind = stamp_kind(setName);
 	if (battle_zoom_on() && !g_btGnd) kind = BT_OTHER; // (no memory for the ground marks)
@@ -10379,6 +10507,17 @@ static void __cdecl h_box(int x, int y, int w, int h, int colour)
 	}
 }
 
+// The battlefield cell drawn at x, y of the game's frame is the one whose ground is stamped next (gp_ground):
+// the view's first cell, BATTLE_COL, BATTLE_ROW, is at 0x4e6558, 0x4e6554.
+static void gp_at(int x, int y)
+{
+	int dx = x - *(int *)0x004e6558, dy = y - *(int *)0x004e6554;
+	g_gpCol = -1;
+	if (dx < 0 || dy < 0 || dx % 32 || dy % 32) return;
+	g_gpCol = BATTLE_COL + dx / 32;
+	g_gpRow = BATTLE_ROW + dy / 32;
+}
+
 typedef void (__cdecl *cell_32_t)(const BYTE *);
 static cell_32_t o_cell_32;
 static void __cdecl h_cell_32(const BYTE *buf)
@@ -10400,7 +10539,11 @@ static void __cdecl h_cell_32(const BYTE *buf)
 	double t = g_timing ? perf_now() : 0;
 	o_cell_32(buf);
 	if (g_timing) ct_add(5, &t);
-	if (battle_zoom_on()) stamp_sprite(buf, frame, x, y); // the ground itself
+	if (battle_zoom_on()) { // the ground itself
+		gp_at(x, y);
+		stamp_sprite(buf, frame, x, y);
+		g_gpCol = -1;
+	}
 	if (g_timing) ct_add(6, &t);
 }
 

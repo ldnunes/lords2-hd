@@ -1107,6 +1107,163 @@ TEST(minimap_season_off_takes_the_stamps_off)
 	t_ms_done();
 }
 
+/* ================================ patches on a seasonal battlefield (gp_ground) */
+
+// A sheet of n 32x32 frames with a bare look of each (snow 0x00a0a0a0, bare 0x00404040; frame 1 has no bare
+// look), or with no header if !two. The pattern's level x 1000.
+static BYTE *t_gp_sheet(int n, int level, BOOL two)
+{
+	int count = two ? 2 * n : n, one = 4 + 32 * 32 + 64 * 64 * 4, head = 4 + 4 * count + (two ? 16 : 0);
+	BYTE *d = calloc(1, head + count * one);
+	*(int *)d = count;
+	for (int f = 0; f < count; f++) {
+		if (two && f == n + 1) continue;
+		((int *)d)[1 + f] = head + f * one;
+		BYTE *p = d + head + f * one;
+		*(WORD *)p = 32; *(WORD *)(p + 2) = 32;
+		memset(p + 4, 0x77, 32 * 32);
+		DWORD *hd = (DWORD *)(p + 4 + 32 * 32);
+		for (int i = 0; i < 64 * 64; i++) hd[i] = f < n ? 0x00a0a0a0 : 0x00404040;
+	}
+	if (two) { int *h = (int *)(d + 4 + 4 * count); h[0] = GP_MAGIC; h[1] = n; h[2] = level; h[3] = 0; }
+	return d;
+}
+static const DWORD *t_gp_px(const BYTE *d, int f) { return (const DWORD *)(d + ((const int *)d)[1 + f] + 4 + 32 * 32); }
+static const DWORD *t_gp_cell(const BYTE *d, int f, int col, int row)
+{
+	g_gpCol = col; g_gpRow = row;
+	const DWORD *p = gp_ground(d, f, 32, 32, t_gp_px(d, f));
+	g_gpCol = -1;
+	return p;
+}
+static int t_gp_px1(const DWORD *p, int x, int y) { return p[y * 64 + x] & 0xff; }
+// The first cell (row by row) of a 24 x 24 field whose frame 0 is blended; FALSE if none.
+static BOOL t_gp_mixed(const BYTE *d, int *col, int *row)
+{
+	for (int r = 0; r < 24; r++) for (int c = 0; c < 24; c++) {
+		const DWORD *p = t_gp_cell(d, 0, c, r);
+		if (p != t_gp_px(d, 0) && p != t_gp_px(d, *(const int *)d / 2)) { *col = c; *row = r; return TRUE; }
+	}
+	return FALSE;
+}
+static void t_gp_free(BYTE *d) { gp_forget(d); free(d); }
+
+TEST(season_patches_only_in_a_sheet_made_for_them)
+{
+	BYTE *two = t_gp_sheet(4, 0, TRUE), *plain = t_gp_sheet(4, 0, FALSE);
+	REQUIRE(gp_head(two) != NULL);
+	CHECK_EQ(gp_head(two)[1], 4);
+	CHECK(gp_head(plain) == NULL);                              // (an even number of frames is not enough)
+	CHECK(gp_head(NULL) == NULL);
+	for (int c = 0; c < 8; c++) CHECK(t_gp_cell(plain, 2, c, 3) == t_gp_px(plain, 2));
+	int *h = (int *)(two + 4 + 4 * 8);
+	h[0] ^= 1; CHECK(gp_head(two) == NULL); h[0] ^= 1;          // not the mark
+	h[1] = 3; CHECK(gp_head(two) == NULL); h[1] = 4;            // not twice the game's frames
+	((int *)two)[1] -= 16; CHECK(gp_head(two) == NULL); ((int *)two)[1] += 16;   // no room for the header
+	static const int empty[3] = { 2, 0, 0 };                    // only a table: nothing is read after it
+	CHECK(gp_head((const BYTE *)empty) == NULL);
+	t_gp_free(two); t_gp_free(plain);
+}
+
+TEST(season_patches_not_where_a_tile_has_one_look)
+{
+	BYTE *d = t_gp_sheet(4, -9000, TRUE);                       // a level that makes everything bare
+	CHECK(t_gp_cell(d, 0, 5, 5) == t_gp_px(d, 4));
+	CHECK(t_gp_cell(d, 1, 5, 5) == t_gp_px(d, 1));              // no bare look
+	CHECK(t_gp_cell(d, 4, 5, 5) == t_gp_px(d, 4));              // past the game's own frames: as it is
+	CHECK(t_gp_cell(d, 0, -1, 5) == t_gp_px(d, 0));             // no cell being drawn, or off the map
+	CHECK(t_gp_cell(d, 0, 5, -1) == t_gp_px(d, 0));
+	CHECK(t_gp_cell(d, 0, GP_CELLS, 5) == t_gp_px(d, 0));
+	g_gpCol = 5; g_gpRow = 5;
+	CHECK(gp_ground(d, 0, 48, 32, t_gp_px(d, 0)) == t_gp_px(d, 0));   // not a 32 x 32 tile
+	g_gpCol = -1;
+	t_gp_free(d);
+	d = t_gp_sheet(4, 9000, TRUE);                              // and one that leaves nothing bare
+	CHECK(t_gp_cell(d, 0, 5, 5) == t_gp_px(d, 0));
+	t_gp_free(d);
+}
+
+TEST(season_patches_join_from_cell_to_cell)
+{
+	BYTE *d = t_gp_sheet(4, 350, TRUE);
+	int plain = 0, bare = 0, mixed = 0, seam = 0, inside = 0, odd = 0;
+	for (int r = 0; r < 24; r++) for (int c = 0; c < 24; c++) {
+		const DWORD *p = t_gp_cell(d, 0, c, r);
+		if (p == t_gp_px(d, 0)) plain++; else if (p == t_gp_px(d, 4)) bare++; else mixed++;
+		CHECK(t_gp_cell(d, 0, c, r) == p);                      // drawn again: the same pixels
+		for (int y = 0; y < 64; y++) for (int x = 0; x < 64; x++) {
+			int v = t_gp_px1(p, x, y);
+			if (v < 0x40 || v > 0xa0 || p[y * 64 + x] != (DWORD)v * 0x010101) odd++;   // between the two looks, grey
+			if (x < 63) inside = max(inside, abs(v - t_gp_px1(p, x + 1, y)));
+			if (y < 63) inside = max(inside, abs(v - t_gp_px1(p, x, y + 1)));
+		}
+	}
+	CHECK_EQ(odd, 0);
+	CHECK(plain > 20); CHECK(bare > 5); CHECK(mixed > 20);
+	for (int r = 0; r < 23; r++) for (int c = 0; c < 23; c++) { // across each edge the step is no larger than inside
+		const DWORD *p = t_gp_cell(d, 0, c, r), *right = t_gp_cell(d, 0, c + 1, r), *below = t_gp_cell(d, 0, c, r + 1);
+		for (int i = 0; i < 64; i++) {
+			seam = max(seam, abs(t_gp_px1(p, 63, i) - t_gp_px1(right, 0, i)));
+			seam = max(seam, abs(t_gp_px1(p, i, 63) - t_gp_px1(below, i, 0)));
+		}
+	}
+	CHECK(inside > 0);
+	CHECK(seam <= inside + 2);
+	t_gp_free(d);
+}
+
+TEST(season_patches_the_same_when_made_again)
+{
+	BYTE *d = t_gp_sheet(4, 350, TRUE);
+	static DWORD first[64 * 64];
+	int c, r;
+	REQUIRE(t_gp_mixed(d, &c, &r));
+	memcpy(first, t_gp_cell(d, 0, c, r), sizeof first);
+	gp_forget(d);                                               // the next battle
+	CHECK(!g_gpCell[r][c].mix && !g_gpCell[r][c].data);
+	CHECK(!memcmp(t_gp_cell(d, 0, c, r), first, sizeof first));
+	t_gp_free(d);
+}
+
+TEST(season_patches_follow_a_changed_tile_and_go_with_their_set)
+{
+	BYTE *d = t_gp_sheet(4, 350, TRUE), *other = t_gp_sheet(4, 350, TRUE);
+	int c, r, light = 0;
+	REQUIRE(t_gp_mixed(d, &c, &r));
+	t_gp_cell(d, 1, c, r);                                      // (one look: the cell's blended pixels stay)
+	CHECK_EQ(g_gpCell[r][c].frame, 0);
+	for (int i = 0; i < 64 * 64; i++) ((DWORD *)t_gp_px(d, 2))[i] = 0x00c0c0c0;
+	const DWORD *p = t_gp_cell(d, 2, c, r);                     // a wall fell: another tile, blended again
+	for (int i = 0; i < 64 * 64; i++) light += (p[i] & 0xff) > 0xa0;
+	CHECK_EQ(g_gpCell[r][c].frame, 2);
+	CHECK(light > 0);
+	t_gp_cell(other, 0, c, r);                                  // a siege's second sheet in the same cell
+	CHECK(g_gpCell[r][c].data == other);
+	gp_forget(d);                                               // a set let go takes only its own cells
+	gp_forget(NULL);
+	CHECK(g_gpCell[r][c].data == other && g_gpCell[r][c].mix);
+	t_gp_free(other); t_gp_free(d);
+	int left = 0;
+	for (r = 0; r < GP_CELLS; r++) for (c = 0; c < GP_CELLS; c++) left += g_gpCell[r][c].data || g_gpCell[r][c].mix;
+	CHECK_EQ(left, 0);
+}
+
+TEST(season_patches_the_cell_on_the_screen)
+{
+	int col = BATTLE_COL, row = BATTLE_ROW;
+	*(int *)0x004e6558 = -896; *(int *)0x004e6554 = 24;         // the zoomed view's first cell
+	BATTLE_COL = 32; BATTLE_ROW = 51;
+	gp_at(-896, 24); CHECK_EQ(g_gpCol, 32); CHECK_EQ(g_gpRow, 51);
+	gp_at(-896 + 5 * 32, 24 + 7 * 32); CHECK_EQ(g_gpCol, 37); CHECK_EQ(g_gpRow, 58);
+	BATTLE_COL = 34;                                            // scrolled by two: the same cell, two to the left
+	gp_at(-896 + 3 * 32, 24 + 7 * 32); CHECK_EQ(g_gpCol, 37); CHECK_EQ(g_gpRow, 58);
+	gp_at(-896 + 5, 24); CHECK_EQ(g_gpCol, -1);                 // off the grid, or before the view: no cell
+	gp_at(-928, 24); CHECK_EQ(g_gpCol, -1);
+	gp_at(-896, -8); CHECK_EQ(g_gpCol, -1);
+	BATTLE_COL = col; BATTLE_ROW = row;
+	g_gpCol = -1;
+}
+
 /* ================================ the F10 Battles switches */
 
 TEST(battle_switches_take_effect_at_a_battle_start)
