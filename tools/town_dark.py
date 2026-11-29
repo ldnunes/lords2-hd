@@ -13,8 +13,7 @@
 # The patch uses <file>_dark.bin in place of the seasonal <file>.bin when DarkTownCenter and Seasons are both on
 # (sprite_set_bind in hd\lords2hd.c). Put the files in lords2hd\sprites, or pack them with tools\make_pak.ps1.
 #
-# usage: python -I tools\town_dark.py <lords2hd.pak> <out folder> [-smiths] [-castle <0..1.5>] [-people <0..2>]
-#   -smiths   the smiths too (darkened in the reference picture only as a test: off unless asked for)
+# usage: python -I tools\town_dark.py <lords2hd.pak> <out folder> [-castle <0..1.5>] [-people <0..2>]
 #   -castle, -people   how much of the change: 1 (the default) = as below, 0 = none
 # Needs Python with numpy, scipy and Pillow.
 import os, struct, sys
@@ -46,8 +45,8 @@ PEOPLE = (
     ((7, 8), 1.08, -9),         # dairy (its whites don't change)
     ((9, 10), 1.08, -5),        # reclaiming land
     ((1, 2), 1.04, -1),         # idle (also surplus workers at any job)
+    ((21, 22), 1.0, -31),       # smiths (88 down to 60, the original's is 61; in the reference picture 96 down to 61)
 )
-SMITHS = ((21, 22), 1.0, -31)   # in the reference picture: 96 down to 61 (the original: 61)
 
 def curve(x, c, b, k=1.0):
     """brightness and contrast that never turn dark detail solid black or make a pixel lighter; k: how much of it"""
@@ -132,7 +131,7 @@ def darken_people(b, frames, c, bright, k):
         a[m] = np.clip(np.rint(curve(a[m], c, bright, k)), 0, 255)
         px[..., 2::-1] = a.astype(np.uint8)
 
-def build(get, smiths=False, castle=1.0, people=1.0):
+def build(get, castle=1.0, people=1.0):
     """{file name: its bytes}"""
     out = {}
     mask = castle_mask(get)
@@ -150,7 +149,7 @@ def build(get, smiths=False, castle=1.0, people=1.0):
             darken_castle(px, m, s, castle)
         out['villani2_%s_dark' % s] = b
     b = get('misc_cty_seasonal')
-    for frames, c, bright in PEOPLE + ((SMITHS,) if smiths else ()):
+    for frames, c, bright in PEOPLE:
         darken_people(b, frames, c, bright, people)
     out['misc_cty_seasonal_dark'] = b
     return out
@@ -159,11 +158,10 @@ def main():
     args, opt = [], {}
     it = iter(sys.argv[1:])
     for a in it:
-        if a == '-smiths': opt['smiths'] = True
-        elif a in ('-castle', '-people'): opt[a[1:]] = float(next(it))
+        if a in ('-castle', '-people'): opt[a[1:]] = float(next(it))
         else: args.append(a)
     if len(args) != 2:
-        sys.exit(__doc__ or 'usage: town_dark.py <lords2hd.pak> <out folder> [-smiths] [-castle 1] [-people 1]')
+        sys.exit(__doc__ or 'usage: town_dark.py <lords2hd.pak> <out folder> [-castle 1] [-people 1]')
     os.makedirs(args[1], exist_ok=True)
     total = 0
     for name, b in build(read_pak(args[0]), **opt).items():
