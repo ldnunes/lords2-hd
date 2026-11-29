@@ -180,7 +180,7 @@ static int g_repeatOn;          // [Display] RepeatFrames: refreshes with nothin
 static BOOL gpu_drawing(void);  // the GPU draws the window (or is about to try)
 static double gpu_ms(void);     // the card's time for a recent frame
 static volatile LONG g_statsOn; // [Debug] Stats / Ctrl+F10: the frame-timing overlay (perf_draw)
-static BOOL g_darkTown;       // [Display] DarkTownCenter: the seasonal Town Center art's darker version (<seasonal file>_dark; sprite_set_bind)
+static BOOL g_darkTown = TRUE; // [Display] DarkTownCenter: the seasonal Town Center art's darker version (<seasonal file>_dark; sprite_set_bind)
 static BOOL g_miniPop; // [Display] MinimapPop: battle minimap troops outlined (minimap_dots_paint)
 static BOOL g_seasons = TRUE; // [Display] Seasons: the Town Center's picture follows the season (season_name)
 static int g_wheelZoom = 1;     // [Display] WheelZoom: the wheel zooms a zoomed-out battle's field in and out (wz_wheel): 0 off,
@@ -264,7 +264,7 @@ static void read_settings(void)
 	g_abReport = GetPrivateProfileIntA("Display", "BattleReport", 1, g_iniPath) != 0;
 	if (g_abBar || g_abGauge || g_abReport) logf_("battle display: army bar %d, strength gauge %d, battle report %d", g_abBar, g_abGauge, g_abReport);
 	g_wheelZoom = max(0, min(2, (int)GetPrivateProfileIntA("Display", "WheelZoom", 1, g_iniPath)));
-	g_darkTown = GetPrivateProfileIntA("Display", "DarkTownCenter", 0, g_iniPath) != 0;
+	g_darkTown = GetPrivateProfileIntA("Display", "DarkTownCenter", 1, g_iniPath) != 0;
 	g_countyZoom = GetPrivateProfileIntA("Display", "CountyZoom", 1, g_iniPath) != 0;
 	g_czCheckAll = GetPrivateProfileIntA("Debug", "CountyZoomCheck", 0, g_iniPath) != 0;
 	g_seasons = GetPrivateProfileIntA("Display", "Seasons", 1, g_iniPath) != 0;

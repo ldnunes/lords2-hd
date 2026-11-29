@@ -279,7 +279,7 @@ with **Mod Menu**, as in Jen's Mod Manager, with the game's help below it.
 | Display | Widescreen * | On, Off | On | `Wide` |
 | Display | County map zoom-out | On, Off | On | `CountyZoom` |
 | Display | Seasonal Town Center | On, Off (original) | On | `Seasons` |
-| Display | Darker Town Center | Off, On | Off | `DarkTownCenter` |
+| Display | Darker Town Center | On, Off | On | `DarkTownCenter` |
 | Performance | Upscaling | AMD FSR 1 (sharpest), Catmull-Rom (sharp), Bilinear (soft) | AMD FSR 1 | `Upscale` |
 | Performance | Drawing * | Graphics card, Processor | Graphics card | `Renderer` |
 | Performance | Frame limit | 120 a second, Off (as the original) | 120 a second | `FrameLimit` |
