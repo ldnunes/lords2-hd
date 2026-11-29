@@ -117,6 +117,7 @@ TEST(settings_without_an_ini_are_the_documented_defaults)
 	CHECK_EQ(g_frameLimit, 120);
 	CHECK_EQ(g_statsOn, 0);
 	CHECK(!g_miniPop);
+	CHECK(g_blueShield);                        // the blue lord's battle shield is blue
 	CHECK_EQ(g_wheelZoom, 1);                   // the wheel zooms a battle's field, up to 2x
 	CHECK(g_countyZoom);                        // and the county map out
 	CHECK(g_hdScreens && g_hdTiles && g_hdVideos && g_hdText && g_shoreWaves);
@@ -380,6 +381,78 @@ TEST(f10_readme_table_matches_the_panel)
 	free(md);
 }
 
+
+TEST(settings_blue_shield)
+{
+	// [Display] BlueShield: the blue lord's battle shield, recoloured in memory as misc_bat.pl8 is read
+	t_shipped_settings();
+	CHECK(g_blueShield);                        // on as shipped
+	BYTE px[SHIELD_W * SHIELD_H];
+	memset(px, 0x33, sizeof px);                // a grey field's
+	shield_recolour(px);
+	int n = 0;
+	for (int i = 0; i < (int)sizeof px; i++) {
+		BOOL in = shield_field(i % SHIELD_W, i / SHIELD_W);
+		CHECK_EQ(px[i], in ? 123 : 0x33);       // only the fields: the bars and the stone as they were
+		n += in;
+	}
+	CHECK(n > 0 && n < (int)sizeof px);
+	static const BYTE keep[] = { 0x23, 0x29, 0x2e, 0x3c, 0x3f, 0x5d, 0x8e, 0xba };   // white, shine, black, the lions, the stone
+	for (int k = 0; k < (int)sizeof keep; k++) {
+		memset(px, keep[k], sizeof px);
+		shield_recolour(px);
+		for (int i = 0; i < (int)sizeof px; i++) if (px[i] != keep[k]) { CHECK_EQ(px[i], keep[k]); break; }
+	}
+	// other art, other files, a cut one, a part of one: left as they are
+	int size = 8 + 12 * 16 + SHIELD_W * SHIELD_H, rec = 8 + SHIELD_FRAME * 16;
+	BYTE *f = calloc(1, size), *was = malloc(size);
+	REQUIRE(f && was);
+	*(WORD *)(f + 2) = 12; *(WORD *)(f + rec) = SHIELD_W; *(WORD *)(f + rec + 2) = SHIELD_H; *(DWORD *)(f + rec + 4) = 8 + 12 * 16;
+	memset(f + 8 + 12 * 16, 0x33, SHIELD_W * SHIELD_H);
+	memcpy(was, f, size);
+	CHECK(!shield_loaded("misc_bat.PL8", f, size, 0));       // (its checksum isn't the original's)
+	CHECK(!shield_loaded("misc_bat.PL8", f, size - 1, 0));
+	CHECK(!shield_loaded("misc_bat.PL8", f, 100, 0));
+	CHECK(!shield_loaded("misc_bat.PL8", f, 0, 0));
+	*(DWORD *)(f + rec + 4) = 0xfffffff0u;                   // an offset past its end
+	CHECK(!shield_loaded("misc_bat.PL8", f, size, 0));
+	*(DWORD *)(f + rec + 4) = 8 + 12 * 16;
+	CHECK(!memcmp(f, was, size));
+	free(f); free(was);
+	// the real file, where the tests have the game (run.ps1 -GameExe)
+	char path[MAX_PATH] = { 0 };
+	GetEnvironmentVariableA("L2HD_GAME_EXE", path, sizeof path - 16);
+	char *e = strrchr(path, '\\');
+	FILE *g = NULL;
+	if (e) { lstrcpyA(e + 1, "misc_bat.pl8"); g = fopen(path, "rb"); }
+	if (g) {
+		fseek(g, 0, SEEK_END); long len = ftell(g); fseek(g, 0, SEEK_SET);
+		BYTE *d = malloc(len), *o = malloc(len);
+		REQUIRE(d && o && fread(d, 1, len, g) == (size_t)len);
+		memcpy(o, d, len);
+		g_blueShield = FALSE;                   // off: the original
+		CHECK(!shield_loaded("misc_bat.PL8", d, len, 0)); CHECK(!memcmp(d, o, len));
+		g_blueShield = TRUE;
+		CHECK(!shield_loaded("misc_cty.PL8", d, len, 0));      // another file
+		CHECK(!shield_loaded("misc_bat.PL8", d, len, 16));     // a part of it
+		CHECK(!memcmp(d, o, len));
+		CHECK(shield_loaded("D:\\Game\\misc_bat.PL8", d, len, 0));
+		long at = *(DWORD *)(o + rec + 4), changed = 0, outside = 0;
+		for (long i = 0; i < len; i++)
+			if (d[i] != o[i]) { if (i < at || i >= at + SHIELD_W * SHIELD_H) outside++; else changed++; }
+		CHECK_EQ(outside, 0);                   // nothing but that picture
+		CHECK_EQ(changed, 475);
+		CHECK(!shield_loaded("misc_bat.PL8", d, len, 0));      // blue already: once is enough
+		free(d); free(o);
+		fclose(g);
+	}
+	else printf("    (no game folder: not tried on the real file)\n");
+	WritePrivateProfileStringA("Display", "BlueShield", "0", g_iniPath);
+	read_settings();
+	CHECK(!g_blueShield);
+	t_shipped_settings();
+	CHECK(g_blueShield);
+}
 
 TEST(f9_battle_panel_has_the_battle_tabs)
 {

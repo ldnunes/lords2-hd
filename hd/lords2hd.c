@@ -152,6 +152,7 @@ static BOOL g_hdVideos = TRUE; // [Display] HDVideos: the videos' 2x frames from
 static BOOL g_showScreens;     // (the F8 panel's HD art switch, defined with it)
 static BOOL g_tutorialOnce = TRUE; // [Display] TutorialOnce: each tutorial scroll once (h_tutorial)
 static int g_frameLimit; // [Display] FrameLimit: game frames a second (0 = no limit)
+static BOOL g_blueShield;   // [Display] BlueShield: the blue lord's battle shield is blue (shield_loaded)
 static BOOL g_wasdOn;    // [Display] WASD: the keys scroll the map (wasd_edges)
 static BOOL g_arrowsOn = TRUE; // [Display] ArrowKeys: the arrow keys scroll the map too (wasd_bit)
 static BOOL g_letters;   // [Display] Letters: fresh diplomatic letters (h_edit_text)
@@ -254,6 +255,7 @@ static void read_settings(void)
 	if (g_statsOn < 0 || g_statsOn > 2) g_statsOn = 0;
 	if (GetPrivateProfileIntA("Debug", "Stats", 0, g_iniPath)) g_statsOn = 2;
 	g_miniPop = GetPrivateProfileIntA("Display", "MinimapPop", 0, g_iniPath) != 0;
+	g_blueShield = GetPrivateProfileIntA("Display", "BlueShield", 1, g_iniPath) != 0;
 	g_abBar = GetPrivateProfileIntA("Display", "ArmyBar", 1, g_iniPath) != 0;
 	g_abGauge = GetPrivateProfileIntA("Display", "StrengthGauge", 1, g_iniPath) != 0;
 	g_abReport = GetPrivateProfileIntA("Display", "BattleReport", 1, g_iniPath) != 0;
@@ -8903,11 +8905,58 @@ static load_file_t o_load_file;
 static char g_frameFile[32];
 static int g_frameIndex = -1;
 
+// The blue lord's shield beside the battle's numbers of men (misc_bat.pl8, frame 11: 28 x 35 pixels, the panel's stone
+// round it included) is grey in the game's art: every other lord's has his colour. [Display] BlueShield=1 (the default)
+// gives its fields the blues of his big shield (misc_sel.pl8, frame 8), each grey its own blue, in the game's buffer as
+// the file is read: no file changes, and only the original picture is recoloured (other art stays as it is).
+#define SHIELD_W 28
+#define SHIELD_H 35
+#define SHIELD_FRAME 11
+#define SHIELD_CRC 0x622658CEu
+static BOOL g_blueShield = TRUE;
+static DWORD crc_block(DWORD h, const BYTE *p, size_t n);
+static BOOL shield_field(int x, int y)   // a field of it: not the white and black bars, nor the stone
+{
+	static const BYTE foot[][2] = { { 4, 20 }, { 5, 21 }, { 5, 20 }, { 7, 19 }, { 8, 19 }, { 8, 18 }, { 8, 17 }, { 10, 17 }, { 12, 15 }, { 12, 13 } };
+	if (y == 0) return x >= 6 && x <= 21;
+	if (y <= 11) return TRUE;
+	if (y <= 18) return x >= 14;                           // (left: a white bar)
+	if (y <= 24) return y > 19 && x >= 2 && x <= 12;       // the black bars' blue stripe (right: a white bar)
+	return x >= foot[y - 25][0] && x <= foot[y - 25][1];
+}
+static void shield_recolour(BYTE *px)
+{
+	static const BYTE blue[][2] = { { 0x30, 123 }, { 0x31, 123 }, { 0x32, 123 }, { 0x33, 123 }, { 0x34, 123 },
+		{ 0x35, 124 }, { 0x36, 124 }, { 0x37, 125 }, { 0x38, 126 }, { 0x3a, 127 } };   // (the battle palette, t32_bat1.256)
+	for (int y = 0; y < SHIELD_H; y++)
+		for (int x = 0; x < SHIELD_W; x++) {
+			BYTE *p = px + y * SHIELD_W + x;
+			if (!shield_field(x, y)) continue;
+			for (int k = 0; k < (int)(sizeof blue / sizeof blue[0]); k++) if (*p == blue[k][0]) { *p = blue[k][1]; break; }
+		}
+}
+// A file of n bytes was read into buffer (h_load_file). TRUE: the shield was recoloured.
+static BOOL shield_loaded(const char *name, BYTE *buffer, int n, long offset)
+{
+	const char *b = name;
+	const int rec = 8 + SHIELD_FRAME * 16;
+	if (!g_blueShield || offset || n < rec + 16) return FALSE;
+	for (const char *p = name; *p; p++) if (*p == '\\' || *p == '/' || *p == ':') b = p + 1;
+	if (lstrcmpiA(b, "misc_bat.pl8")) return FALSE;
+	DWORD at = *(const DWORD *)(buffer + rec + 4);
+	if (*(const WORD *)(buffer + 2) <= SHIELD_FRAME || *(const WORD *)(buffer + rec) != SHIELD_W || *(const WORD *)(buffer + rec + 2) != SHIELD_H ||
+		at > (DWORD)n || (DWORD)n - at < SHIELD_W * SHIELD_H) return FALSE;
+	if (~crc_block(~0u, buffer + at, SHIELD_W * SHIELD_H) != SHIELD_CRC) { logf_("blue shield: not the original picture, left as it is"); return FALSE; }
+	shield_recolour(buffer + at);
+	return TRUE;
+}
+
 static int __cdecl h_load_file(const char *name, void *buffer, unsigned size, long offset)
 {
 	int n = castle_design_read(__builtin_return_address(0), name, buffer, size); // (a siege's map: Jen's castle design)
 	if (n < 0) n = o_load_file(name, buffer, size, offset);
 	base01_note_load(name, buffer, n, offset);
+	shield_loaded(name, buffer, n, offset);
 	BOOL tiles = !_strnicmp(name, "base", 4) || !_strnicmp(name, "roads", 5) || !_strnicmp(name, "mtns", 4) ||
 		!_strnicmp(name, "town", 4) || !_strnicmp(name, "castle", 6);
 	if (n > 0 && offset == 0) sprites_loaded(name, buffer);
