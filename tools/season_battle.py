@@ -210,7 +210,8 @@ def season_rgb(rgb, season, sheet='t32_bat1', bare=False):
         if not woods:
             cast, specks = cast_shadow_mask(v, green, leaf, 0.05 if sheet in WOODS else 0.10)
             out = mix(out, cool, 0.9 * specks * (1 - cast))
-            out = mix(out, np.array([0.40, 0.46, 0.58]) * (0.85 + 0.3 * smooth(0.0, 0.05, v))[..., None], 0.9 * cast)
+            tint = np.array([0.30, 0.285, 0.265] if bare else [0.40, 0.46, 0.58])   # (on bare ground: dark earth)
+            out = mix(out, tint * (0.85 + 0.3 * smooth(0.0, 0.05, v))[..., None], 0.9 * cast)
         # thatch roofs: snow over the whole roof, its own shading kept (the straw mask alone missed the shaded
         # half of a hut's roof, which left the roofs half white, half brown)
         roof = thatch_mask(h, s, v, green, straw)
