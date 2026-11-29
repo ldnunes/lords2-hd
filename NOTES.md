@@ -52,9 +52,13 @@ bytes each frame has. 21,340 of 21,344 frames decode; the 4 left are `*grid*` pi
 
 ## Proxy DLL (hd/lords2hd.c) — what testing showed
 
-- The game only ever takes its fullscreen path on a modern desktop (`DAT_0053f228` starts at 1;
-  it is the windowed flag's opposite). Its window is `WinLords2Class`, WS_POPUP, sized from
-  `GetSystemMetrics(SM_CXSCREEN/CYSCREEN)`.
+- `DAT_0053f228` is the game's own "Full screen" option (1 = its fullscreen path, 0 = its windowed
+  path; set to 1 by the defaults at 004ae310, then read from `lords2.inf`, the options block at
+  0x53f1e0). Its Options scroll (004152ea) shows it and 00434b10 switches it. The windowed path
+  (normal cooperative level, window sized to the frame, frame copies by `Blt` with no source
+  rectangle) is never drawn by the patch: the DLL keeps the flag at 1 and does the windowing itself
+  (`[Display] Fullscreen`), and the option switches that. Its window is `WinLords2Class`, WS_POPUP,
+  sized from `GetSystemMetrics(SM_CXSCREEN/CYSCREEN)`.
 - In fullscreen its window rectangle `DAT_004ea180` is set from SM_CXSCREEN/CYSCREEN on
   WM_MOVE/WM_SIZE and scales mouse positions and places frame copies: the DLL reports 640x480.
 - `GetDeviceCaps(BITSPIXEL)` != 8 shows a "Non 256 colour display" warning at game start: the DLL

@@ -749,3 +749,68 @@ TEST(county_zoom_with_an_army_selected)
 	g_ovl[0] = keep0; g_ovl[1] = keep1;
 	g_back = back; g_lut[7] = lut7; g_showTiles = tiles; g_off = off;
 }
+
+// The game's own "Full screen" option (Options scroll, saved in lords2.inf at 0x53f228): off, the game took its
+// windowed DirectDraw path, which the patch never drew (a black window). The patch does the windowing
+// ([Display] Fullscreen), so the game always takes its full-screen path.
+TEST(screen_mode_game_takes_its_full_screen_path_with_its_option_off)
+{
+	BOOL emu = g_emulate;
+	g_emulate = TRUE;
+	*(int *)0x0053f228 = 0;   // lords2.inf: Full screen off
+	void *dd = NULL;
+	REQUIRE(hd_DirectDrawCreate(NULL, &dd, NULL) == DD_OK);
+	CHECK_EQ(*(int *)0x0053f228, 1);
+	dd_release(dd);
+	g_emulate = emu;
+}
+
+static int t_gameToggleCalls;
+static void t_game_toggle(void) { t_gameToggleCalls++; }
+TEST(screen_mode_game_option_switches_the_patch_window)
+{
+	BOOL full = g_fullscreen;
+	void (*keep)(void) = o_full_screen_option;
+	o_full_screen_option = t_game_toggle;
+	t_gameToggleCalls = 0;
+	*(int *)0x0053f228 = 1;
+	*(int *)0x0057c8fc = 0;       // the county map, not a battle
+	*(BYTE *)0x004eac50 = 0x43;   // the Options scroll
+	*(int *)0x0057d340 = 0;
+	g_fullscreen = TRUE;
+	h_full_screen_option();
+	CHECK(!g_fullscreen);
+	CHECK_EQ(GetPrivateProfileIntA("Display", "Fullscreen", -1, g_iniPath), 0);
+	CHECK_EQ(*(int *)0x0053f228, 1);       // the game stays on its full-screen path
+	CHECK_EQ(t_gameToggleCalls, 0);        // (the game's own switch would take the windowed path)
+	CHECK_EQ(*(BYTE *)0x004eac50, 0);      // back to the map and redrawn, as the game's switch does
+	CHECK_EQ(*(int *)0x0057d340, 2);
+	*(int *)0x0057c8fc = 2;                // in a battle: back to the battle
+	h_full_screen_option();
+	CHECK(g_fullscreen);
+	CHECK_EQ(GetPrivateProfileIntA("Display", "Fullscreen", -1, g_iniPath), 1);
+	CHECK_EQ(*(BYTE *)0x004eac50, 0x29);
+	*(int *)0x0057c8fc = 0;
+	o_full_screen_option = keep;
+	g_fullscreen = full;
+}
+
+static int t_flagWhileDrawn;
+static void t_options_scroll(void) { t_flagWhileDrawn = *(int *)0x0053f228; }
+TEST(screen_mode_options_scroll_shows_the_patch_window_mode)
+{
+	BOOL full = g_fullscreen;
+	void (*keep)(void) = o_options_scroll;
+	o_options_scroll = t_options_scroll;
+	*(int *)0x0053f228 = 1;
+	g_fullscreen = FALSE;
+	h_options_scroll();
+	CHECK_EQ(t_flagWhileDrawn, 2);   // "Full screen: OFF", without the windowed path's "(F5 key re-sizes window to 640x480)"
+	CHECK_EQ(*(int *)0x0053f228, 1);
+	g_fullscreen = TRUE;
+	h_options_scroll();
+	CHECK_EQ(t_flagWhileDrawn, 1);   // "Full screen: ON"
+	CHECK_EQ(*(int *)0x0053f228, 1);
+	o_options_scroll = keep;
+	g_fullscreen = full;
+}

@@ -128,6 +128,7 @@ game's own key again. Ctrl+F10 switches the FPS counter. F11 (or Mods on the men
 B's Mods. Or edit lords2hd.ini:
 Enabled=0       the stock game
 Fullscreen=0    a window; WindowScale sets its size, or WindowHeight its height in pixels
+                (the game's own Full screen option, on its Options scroll, switches it too)
 Wide=0          4:3 instead of widescreen
 BattleZoom=0    battles at normal size
 WheelZoom=0     the mouse wheel no longer zooms the battlefield in and out (2: up to 4x instead of 2x)
