@@ -421,7 +421,7 @@ The seasonal Town Center (spring, summer, autumn and winter) and its new idle pe
 art by AllYourBases and CaptainRoberts (CaptainRoberts made the Town Center and the idle serfs): the
 Town Center pictures were made with an AI image model, the idle serfs drawn by hand. Both were fitted to the game's pictures by the patch's tools; with the switch off the Town Center
 is the upscaled original. The darker look (Darker Town Center) is the same art with its brightness and contrast
-adjusted by `tools/town_dark.py`, after a player's picture; nothing is repainted.
+adjusted by `tools/town_dark.py`, after a darkened reference picture; nothing is repainted.
 
 The town screen has the original's grain put back over the upscaled picture. The voices are the
 game's own recordings, restored with [Lords2Resounded](https://github.com/gqzomer/Lords2Resounded)

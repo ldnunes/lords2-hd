@@ -1,6 +1,6 @@
 # The darker look of the seasonal Town Center ([Display] DarkTownCenter): brightness and contrast changes to the
 # seasonal art of AllYourBases and CaptainRoberts. Nothing is repainted: every pixel keeps its place, its transparency
-# and its frame's 1x copy, and only its colour changes. The strengths come from a player's darkened screenshot, which is
+# and its frame's 1x copy, and only its colour changes. The strengths come from a darkened reference picture, which is
 # of the SPRING Town Center, and from the original game's own frames (the numbers are by each setting below).
 #
 # It reads the shipped seasonal files from lords2hd.pak and writes, into the out folder, only the files that change:
@@ -14,7 +14,7 @@
 # (sprite_set_bind in hd\lords2hd.c). Put the files in lords2hd\sprites, or pack them with tools\make_pak.ps1.
 #
 # usage: python -I tools\town_dark.py <lords2hd.pak> <out folder> [-smiths] [-castle <0..1.5>] [-people <0..2>]
-#   -smiths   the smiths too (the player darkened them only as a test: off unless asked for)
+#   -smiths   the smiths too (darkened in the reference picture only as a test: off unless asked for)
 #   -castle, -people   how much of the change: 1 (the default) = as below, 0 = none
 # Needs Python with numpy, scipy and Pillow.
 import os, struct, sys
@@ -24,9 +24,9 @@ from scipy import ndimage
 
 SEASONS = ('spring', 'summer', 'autumn', 'winter')
 
-# The castle: out = C * (in - 128) + 128 + B, the same for red, green and blue. In the player's picture the castle's
-# pixels follow 40>7, 60>18, 80>33, 100>50, 120>66, 140>82, 160>98, 180>114, 200>131 (its unchanged parts match the
-# shipped art to about 0.1%, so the picture's own colours are right). The castle's mean brightness goes from 117 to 65.
+# The castle: out = C * (in - 128) + 128 + B, the same for red, green and blue. In the reference picture the castle's
+# pixels follow 40>7, 60>18, 80>33, 100>50, 120>66, 140>82, 160>98, 180>114, 200>131 (the open, unedited places checked match
+# the shipped art to about 0.2%, so the picture's own colours are right). The castle's mean brightness goes from 117 to 65.
 # Each season's B brings its castle to the same brightness: the art's castles differ a little (spring 117, summer 107,
 # autumn 110, winter 119, 105 without its snow).
 CASTLE_C = 0.815
@@ -47,7 +47,7 @@ PEOPLE = (
     ((9, 10), 1.08, -5),        # reclaiming land
     ((1, 2), 1.04, -1),         # idle (also surplus workers at any job)
 )
-SMITHS = ((21, 22), 1.0, -31)   # in the player's picture: 96 down to 61 (the original: 61)
+SMITHS = ((21, 22), 1.0, -31)   # in the reference picture: 96 down to 61 (the original: 61)
 
 def curve(x, c, b, k=1.0):
     """brightness and contrast that never turn dark detail solid black or make a pixel lighter; k: how much of it"""
