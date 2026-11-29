@@ -1087,6 +1087,38 @@ TEST(minimap_season_frames_it_cannot_use)
 	t_ms_done();
 }
 
+TEST(minimap_season_looks_again_after_a_load)
+{
+	BOOL tiles = g_hdTiles;
+	t_ms_setup();
+	BYTE *set = t_ms_set(3);
+	t_ms_stamp(set);
+	CHECK_EQ(g_btLayer[T_MS_AT(0, 0) * 4], 0x00a0b0c1u);
+	// another set and another minimap sheet, at the same addresses (freed and allocated again)
+	DWORD *hd = (DWORD *)(set + ((int *)set)[1 + 1] + 4 + 256);
+	for (int i = 0; i < 32 * 32; i++) hd[i] = 0x00405060;
+	for (int k = 0; k < 4; k++) t_msSheet[8 + 4 * 16 + 4 + k] = (BYTE)(0x20 + k);
+	for (int r = 0; r < 4; r++) for (int c = 0; c < 4; c++) for (int k = 0; k < 4; k++)
+		t_mmBack.bits[(300 + 2 * r + k / 2) * 640 + 10 + 2 * c + k % 2] = (BYTE)(0x20 + k);
+	sprite_set_bind("t2xwod1.pl8", -1, t_msSheet);   // the game loads a sheet (no HD art of its own)
+	t_ms_stamp(set);
+	CHECK_EQ(g_msN, 64);                       // the new sheet's ground is known
+	CHECK_EQ(g_btLayer[T_MS_AT(0, 0) * 4], 0x00405060u);   // in the new set's colours
+	// a frame that could not be used is looked at again too, and with the HD art off as well
+	((short *)(t_msSheet + 8 + 16))[0] = 3;
+	sprite_set_bind("t2xbat1.pl8", -1, t_msSheet);
+	t_ms_stamp(set);
+	CHECK_EQ(g_msN, 0);
+	((short *)(t_msSheet + 8 + 16))[0] = 2;
+	g_hdTiles = FALSE;
+	sprite_set_bind("t2xbat1.pl8", -1, t_msSheet);
+	t_ms_stamp(set);
+	CHECK_EQ(g_msN, 64);
+	g_hdTiles = tiles;
+	free(set);
+	t_ms_done();
+}
+
 TEST(minimap_season_off_takes_the_stamps_off)
 {
 	t_ms_setup();
