@@ -16502,6 +16502,7 @@ static ord_grp g_ord[0x51];
 static unsigned g_ordSince[0x51];    // the step of the group's last order of any kind, + 1 (0: none this battle)
 static BOOL g_ordAny;                // some group has state here
 static BOOL g_ordOn;                 // the hooks the orders need went in
+static BOOL g_ordOpened;             // emptied as this battle opened, no step of it yet (fig_loop_begins)
 #define OLOG(...) do { if (g_blog && g_battleLog >= 1) blog(__VA_ARGS__); } while (0)
 
 static BOOL ord_has(const ord_grp *o) { return o->hold || o->skirmish || o->holdFire || o->am || o->moving || o->qn; }
@@ -16511,6 +16512,8 @@ static void ord_recount(void)
 	for (int g = 1; g < 0x51 && !g_ordAny; g++) g_ordAny = ord_has(&g_ord[g]);
 }
 static void ord_reset(void) { memset(g_ord, 0, sizeof g_ord); memset(g_ordSince, 0, sizeof g_ordSince); g_ordAny = FALSE; }
+// The step clock starts again at the first step: orders given before it, while paused, count from its start.
+static void ord_rebase(void) { for (int g = 1; g < 0x51; g++) if (g_ordSince[g]) g_ordSince[g] = 1; }
 static const char *ord_name(int verb)
 {
 	switch (verb & 0xf0) {
@@ -17066,7 +17069,8 @@ static void battle_reset(void)
 	memset(g_cwReleased, 0, sizeof g_cwReleased); memset(g_cwExitT, 0, sizeof g_cwExitT);
 	memset(g_cwPX, 0xff, sizeof g_cwPX); memset(g_cwPY, 0xff, sizeof g_cwPY);
 	g_gsSlowed = g_gsHalf = g_gsHurried = 0; g_cwExits = g_cwWaits = g_cwReleases = g_cwTimeouts = 0;
-	ord_reset();
+	if (g_ordOpened && !*(int *)0x00553030) ord_rebase();   // given while paused at its start: kept (single player)
+	else ord_reset();
 	// (the multiplayer order queue is emptied as the battle opens, bc_sync: orders given while it is still paused
 	// at its start must survive its first step)
 }
@@ -17809,12 +17813,26 @@ static void ab_draw(DWORD *px, int w, int h, int s, BOOL keep)
 	}
 }
 
-static void __cdecl h_fig_loop(void)
+// A battle's first calls of the units' loop. FUN_004778a0 opens the battle, calls the loop once itself (opening) and
+// only then sets the step count to 0: in a campaign that one call still sees the map's count, so the first real step
+// looks like one more new battle and battle_reset runs again, after the orders given while the battle waits paused at
+// its start (and the opening call needn't look new at all). The new orders are emptied at the opening call, and
+// single player's first real step keeps them (battle_reset). TRUE: a new battle, reset.
+static BOOL fig_loop_begins(BOOL opening)
 {
 	int step = *(int *)0x0057c998;
 	BOOL fresh = step < g_lastStep || g_lastStep < 0;
 	g_lastStep = step;
+	if (opening) { ord_reset(); g_ordOpened = TRUE; }
 	if (fresh) battle_reset();
+	if (!opening) g_ordOpened = FALSE;
+	return fresh;
+}
+
+static void __cdecl h_fig_loop(void)
+{
+	DWORD ret = (DWORD)__builtin_return_address(0);
+	BOOL fresh = fig_loop_begins(ret > 0x004778a0 && ret < 0x00477b2f);
 	g_muaEarly = FALSE;
 	if (g_battleLog && fresh) battle_start();
 	if (fresh) map_read();

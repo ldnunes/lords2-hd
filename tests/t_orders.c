@@ -359,3 +359,52 @@ TEST(orders_test_order_setting)
 	g_btick = 5; ord_test_step(); CHECK(g_ord[3].hold); CHECK(!g_ord[9].hold);
 	g_ordTestN = 0;
 }
+
+/* FUN_004778a0 opens a battle: it calls the units' loop once with the step count it finds (a campaign's: the map's)
+ * and then sets the count to 0; the battle waits paused; its first real step is 1. */
+static BOOL t_ord_opens(int mapStep)
+{
+	*(int *)0x0057c998 = mapStep;
+	BOOL fresh = fig_loop_begins(TRUE);
+	g_btick++;
+	*(int *)0x0057c998 = 0;
+	return fresh;
+}
+static BOOL t_ord_first_step(void) { *(int *)0x0057c998 = 1; return fig_loop_begins(FALSE); }
+TEST(orders_given_while_the_battle_waits_paused_at_its_start_survive_its_first_step)
+{
+	int keepStep = g_lastStep;
+	t_orders_setup(); ord_reset();
+	*(int *)0x00553030 = 0;
+	t_ogroup(3, 1, 1, 3, 1, 20, 20); t_unit(1, 1, 20, 20, 3);
+	t_ogroup(4, 1, 1, 3, 1, 40, 20); t_unit(2, 1, 40, 20, 4);
+	g_lastStep = -1;                             // a campaign battle, the first one: new at both calls
+	CHECK(t_ord_opens(1124));
+	CHECK(order_hold(3)); CHECK(order_attack_move(4, 50, 20));
+	CHECK(t_ord_first_step());
+	CHECK(g_ord[3].hold); CHECK(order_attacking(4, NULL, NULL)); CHECK(g_ordAny);
+	CHECK_EQ(g_btick, 0); CHECK_EQ(g_ordSince[4], 1);   // and their time counts on the new clock
+	CHECK(ord_busy(4)); CHECK(!g_ordOpened);
+	g_btick = 100; g_lastStep = 50;              // the next one: the map's count is past the last battle's, so the
+	CHECK(!t_ord_opens(1500));                   // opening call doesn't look new, but the old orders still go
+	CHECK(!g_ord[3].hold); CHECK(!g_ordAny);
+	CHECK(order_hold(4));
+	CHECK(t_ord_first_step());
+	CHECK(g_ord[4].hold); CHECK(!g_ord[3].hold);
+	CHECK_EQ(g_ordSince[4], 1);
+	g_lastStep = 3000;                           // a custom battle: new at the opening call only
+	CHECK(t_ord_opens(0));
+	CHECK(!g_ordAny);
+	CHECK(order_hold(3));
+	CHECK(!t_ord_first_step());
+	CHECK(g_ord[3].hold);
+	*(int *)0x0057c998 = 0;                      // the count back in the middle of a battle: as before, all gone
+	CHECK(fig_loop_begins(FALSE)); CHECK(!g_ordAny);
+	*(int *)0x00553030 = 1;                      // multiplayer: the first step empties them, as before
+	g_lastStep = -1;
+	t_ord_opens(1124);
+	ord_verb(3, 0, 0, ORD_HOLD);
+	CHECK(t_ord_first_step()); CHECK(!g_ordAny);
+	*(int *)0x00553030 = 0; *(int *)0x0057c998 = 0;
+	ord_reset(); g_ordOpened = FALSE; g_lastStep = keepStep;
+}
