@@ -4,7 +4,14 @@ You need your own copy of the game.
 INSTALL
 Run Lords2-HD-1.7.0-setup.exe with the game closed: it finds the GOG or Steam game (or asks for the
 folder holding Lords2.exe). From the zip instead: unzip everything into the game's folder, so that
-ddraw.dll, dplayx.dll, lords2hd.ini and lords2hd.pak sit next to Lords2.exe. Then start the game as usual.
+ddraw.dll, dplayx.dll and lords2hd.pak sit next to Lords2.exe. Then start the game as usual.
+
+UPDATING
+Do the same over the old version, with the game closed. Your settings (lords2hd.ini) stay as they are:
+when the game starts it adds the new version's new settings to that file and changes nothing else
+(lords2hd.log lists them). If there is no lords2hd.ini, the game writes one with the defaults; to get
+the defaults back, delete lords2hd.ini with the game closed. Only the installer, and only over 1.4.0 or
+older, resets the settings once; it keeps the old ones as lords2hd-before-1.5.0.ini.
 
 UNINSTALL
 From Windows' Apps list; or delete ddraw.dll, dplayx.dll, lords2hd.ini, lords2hd.pak, lords2hd.log

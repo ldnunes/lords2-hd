@@ -210,9 +210,13 @@ these replace them.
 **Updating:** run the installer over the old version. Coming from 1.4.0 or older, your settings go
 back to the 1.5.0 defaults once (widescreen, the battle fixes and the sharper videos on); the old
 ones are kept as `lords2hd-before-1.5.0.ini` beside it. Later updates keep your settings.
+From 1.8.0 on, a new version also adds its new settings to your `lords2hd.ini` the first time the game
+starts, and changes nothing else in it. `lords2hd.log` lists what it added. For the defaults again,
+delete `lords2hd.ini` with the game closed; the game writes a new one at the next start.
 
 Rather unzip by hand? `Lords2-HD-1.7.0.zip` holds the same files: unzip it into the game's folder,
-replacing the old files (`lords2hd.ini` too, for the new defaults).
+replacing the old files. Up to 1.7.0 the zip has a `lords2hd.ini` too, which replaces your settings:
+leave that file out to keep them. From 1.8.0 on, the zip has none, so unzipping keeps your settings.
 
 ## Videos and music
 

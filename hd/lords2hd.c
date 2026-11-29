@@ -216,6 +216,8 @@ static void logf_(const char *fmt, ...)
 	fflush(f);
 }
 
+#include "ini_update.h"   // ini_add_missing
+
 static BOOL g_smoothScroll = TRUE;   // see present_battle
 static void read_settings(void)
 {
@@ -18879,6 +18881,7 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, void *reserved)
 	logf_("Lords of the Realm II HD, %04d-%02d-%02d %02d:%02d:%02d", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond);
 	if (dirHow) logf_("game folder: its name has letters outside the Windows code page, so the patch uses %s (%s)", dirHow, g_gameDir);
 	pak_open();
+	if (known_build()) ini_add_missing();
 	read_settings();
 	if (!known_build()) {
 		logf_("unknown Lords2.exe build: passing DirectDraw through, nothing patched");
