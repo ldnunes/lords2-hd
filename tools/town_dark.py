@@ -141,7 +141,9 @@ def build(get, smiths=False, castle=1.0, people=1.0):
         darken_castle(frame(b, 0)[1], mask, s, castle)
         out['vill_%s_dark' % s] = b
         b = get('villani2_' + s)
-        for f, (x, y) in [(41, (216, 460))] + [(f, (604, 586)) for f in range(15, 25)]:   # (where each is on the picture)
+        # the place in the picture each frame's copy of it comes from, so its stone gets the change (the game draws the
+        # woods, 41, one game pixel higher, at (216, 458), with the art's small step there in both looks)
+        for f, (x, y) in [(41, (216, 460))] + [(f, (604, 586)) for f in range(15, 25)]:
             px = frame(b, f)[1]
             m = mask[y:y + px.shape[0], x:x + px.shape[1]]
             m = np.pad(m, ((0, px.shape[0] - m.shape[0]), (0, px.shape[1] - m.shape[1])))
