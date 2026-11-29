@@ -113,6 +113,7 @@ TEST(settings_without_an_ini_are_the_documented_defaults)
 	read_settings();
 	CHECK_EQ(g_upscaleCR, 2);                   // AMD FSR 1 (was Catmull-Rom up to 1.5.1)
 	CHECK(g_gpuWanted);                         // the graphics card draws
+	CHECK(!g_monClockOn);                       // paced by DWM's refreshes
 	CHECK(g_wantWide); CHECK(g_battleZoom);     // widescreen, battle zoom-out
 	CHECK_EQ(g_frameLimit, 120);
 	CHECK_EQ(g_statsOn, 0);

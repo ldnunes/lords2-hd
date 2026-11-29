@@ -177,6 +177,7 @@ static float g_rcasSharp;
 static int g_gpuWanted;         // [Display] Renderer: gpu (1, gpu_present) or cpu (0), as this session started
 static BOOL g_gpuWantedSet;     // the F10 Drawing line, saved for the next start
 static int g_repeatOn;          // [Display] RepeatFrames: refreshes with nothing new get the last picture again (gpu_repeat)
+static int g_monClockOn;        // [Display] MonitorClock: the pacing follows the refreshes of the game's own monitor (vclock)
 static BOOL gpu_drawing(void);  // the GPU draws the window (or is about to try)
 static double gpu_ms(void);     // the card's time for a recent frame
 static volatile LONG g_statsOn; // [Debug] Stats / Ctrl+F10: the frame-timing overlay (perf_draw)
@@ -248,6 +249,7 @@ static void read_settings(void)
 	GetPrivateProfileStringA("Display", "Renderer", "gpu", s, sizeof s, g_iniPath);
 	g_gpuWanted = g_gpuWantedSet = lstrcmpiA(s, "cpu") != 0;
 	g_repeatOn = GetPrivateProfileIntA("Display", "RepeatFrames", 1, g_iniPath) != 0;
+	g_monClockOn = GetPrivateProfileIntA("Display", "MonitorClock", 0, g_iniPath) != 0;
 	GetPrivateProfileStringA("Display", "Upscale", "fsr", s, sizeof s, g_iniPath);   // (FSR the default, as the shipped ini)
 	g_upscaleCR = !lstrcmpiA(s, "bilinear") ? 0 : !lstrcmpiA(s, "fsr") ? 2 : 1;
 	g_fsrFinal = GetPrivateProfileIntA("Display", "FsrFinal", 0, g_iniPath) != 0;
@@ -901,7 +903,7 @@ static struct {
 	double lastShown;
 	volatile LONG inputPending; double tInput;
 	double lat[16], latLast, latScreen; int latN, latI;
-	double refresh;                     // ms per display refresh (DWM)
+	double refresh;                     // ms per display refresh (perf_next_refresh)
 	volatile LONG bench; int benchN, benchDone; double benchSt[PS_N], benchTotal, benchWorst;
 } g_perf;
 static double perf_now(void)
@@ -1062,18 +1064,89 @@ static void perf_input(void)
 	if (InterlockedCompareExchange(&g_perf.inputPending, 1, 0) == 0) g_perf.tInput = perf_now();
 }
 static const char *upscale_name(void);
-// The display's refresh period and the time of its next refresh after t (ms), from DWM.
-static double perf_next_refresh(double t)
+// DWM's refresh period and the time of one of its refreshes (ms): one pair for the whole desktop.
+static BOOL dwm_refresh(double *period, double *vb)
 {
 	static HRESULT (WINAPI *get)(HWND, DWM_TIMING_INFO *);
 	static BOOL tried;
 	if (!tried) { tried = TRUE; HMODULE d = LoadLibraryA("dwmapi.dll"); if (d) get = (void *)GetProcAddress(d, "DwmGetCompositionTimingInfo"); }
 	DWM_TIMING_INFO ti; memset(&ti, 0, sizeof ti); ti.cbSize = sizeof ti;
-	if (!get || FAILED(get(NULL, &ti)) || !ti.qpcRefreshPeriod) { g_perf.refresh = 0; return t; }
-	double period = ti.qpcRefreshPeriod * 1000.0 / g_perf.qpf.QuadPart, vb = ti.qpcVBlank * 1000.0 / g_perf.qpf.QuadPart;
-	g_perf.refresh = period;
+	if (!get || FAILED(get(NULL, &ti)) || !ti.qpcRefreshPeriod) return FALSE;
+	*period = ti.qpcRefreshPeriod * 1000.0 / g_perf.qpf.QuadPart;
+	*vb = ti.qpcVBlank * 1000.0 / g_perf.qpf.QuadPart;
+	return TRUE;
+}
+// The first refresh at or after t, from the time of one (vb).
+static double next_refresh(double t, double vb, double period)
+{
 	double k = ceil((t - vb) / period);
 	return vb + (k < 0 ? 0 : k) * period;
+}
+// ---- The monitor's own refreshes ([Display] MonitorClock=1, the GPU path) --------------------------
+// DWM gives one refresh rate for the whole desktop, but the GPU path waits for the vertical blank of the
+// monitor the game is on (gpu_wait_vblank): with monitors of different rates the two can differ. This
+// clock has that monitor's period (display_period) and takes the times of its refreshes from when those
+// waits return. It is used only while they fit the period: with a variable rate (G-SYNC), a wrong rate or
+// waits that often return late, DWM's times are used, as with the switch off. Presenter thread only.
+#define VCLOCK_N 32        // waits judged together
+#define VCLOCK_NEAR 0.12   // part of a period a wait may return away from the expected refresh
+#define VCLOCK_DRIFT 0.02  // ms one wait can move the expected refresh later, at most (a real rate a little off)
+#define VCLOCK_STALE 250.0 // ms without a wait: the clock isn't used, and starts again with the next one
+typedef struct {
+	double period, at;     // ms per refresh (0: not known); when a refresh was
+	double last;           // when the last wait returned (0: none yet)
+	int n, missed;         // waits judged so far, and those of them that didn't fit
+	BOOL ok;               // they fit: the clock can be used
+} vclock;
+static void vclock_start(vclock *c, double period) { memset(c, 0, sizeof *c); c->period = period; }
+static BOOL vclock_usable(const vclock *c, double t) { return c->ok && c->period > 0 && t - c->last <= VCLOCK_STALE; }
+// A wait for a refresh, from..to (ms). TRUE: too many of the last ones didn't fit the period.
+static BOOL vclock_wake(vclock *c, double from, double to)
+{
+	if (c->period <= 0) return FALSE;
+	if (!c->last || to - c->last > VCLOCK_STALE) {
+		vclock_start(c, c->period);
+		c->at = c->last = to;
+		return FALSE;
+	}
+	c->last = to;
+	c->at += floor((to - c->at) / c->period + 0.5) * c->period; // the refresh nearest to its return
+	double off = to - c->at;
+	// (a wait much longer than a period: the display is slower than that)
+	BOOL miss = fabs(off) > c->period * VCLOCK_NEAR || to - from > c->period * 1.25;
+	// A wait returns at the refresh or late: an early one corrects the clock at once, a late one hardly
+	// moves it (with the refresh expected later than it is, pictures would be handed over too late).
+	if (!miss) c->at += min(off, VCLOCK_DRIFT);
+	c->n++;
+	c->missed += miss;
+	// (used once at most a quarter of them don't fit, then until more than half don't)
+	BOOL end = c->n >= VCLOCK_N;
+	if (c->missed > VCLOCK_N / 2 || (end && !c->ok && c->missed > VCLOCK_N / 4)) { // tried again from this wait on
+		c->ok = FALSE; c->n = c->missed = 0; c->at = to;
+		return TRUE;
+	}
+	if (end) {
+		c->ok = TRUE;
+		c->n = c->missed = 0;
+	}
+	return FALSE;
+}
+static struct {
+	vclock c;
+	HMONITOR mon;          // the window's monitor at the last look (mon_clock_look)
+	double lookAt;         // while the waits don't fit: when to look again
+	int said;              // in the log: 1 used, 2 not used
+} g_mc;
+static volatile LONG g_displayChanged; // WM_DISPLAYCHANGE: look again
+// The display's refresh period and the time of its next refresh after t (ms): the game's own monitor's
+// (MonitorClock=1, see above), else DWM's.
+static double perf_next_refresh(double t)
+{
+	double period, vb;
+	if (g_monClockOn && gpu_drawing() && vclock_usable(&g_mc.c, t)) { period = g_mc.c.period; vb = g_mc.c.at; }
+	else if (!dwm_refresh(&period, &vb)) { g_perf.refresh = 0; return t; }
+	g_perf.refresh = period;
+	return next_refresh(t, vb, period);
 }
 // After a present: shown says whether a picture went to the window.
 static void perf_end(BOOL shown, int vw, int vh)
@@ -5834,15 +5907,92 @@ static BOOL gpu_present(const RECT *v, const DWORD *src, int sw, int sh)
 	return TRUE;
 }
 
+static void mon_clock_look(HMONITOR mon);
+static void mon_clock_wake(double from, double to);
 // Waits for the display's next vertical blank (the GPU path): DwmFlush follows the compositor, which a
 // fullscreen flip-model window bypasses (independent flip), so pictures were paced to the wrong clock
 // and a present now and then waited for a queued one (a refresh with no picture). FALSE: not available.
 static BOOL gpu_wait_vblank(void)
 {
 	if (g_gpu.state != 1 || !g_gpu.sc) return FALSE;
+	HMONITOR mon = NULL;
+	BOOL look = FALSE;
+	if (g_monClockOn) { // the window is on another monitor, a display changed, or the waits don't fit the rate
+		mon = MonitorFromWindow(g_hwnd, MONITOR_DEFAULTTONEAREST);
+		look = InterlockedExchange(&g_displayChanged, 0) || mon != g_mc.mon || (!g_mc.c.ok && perf_now() >= g_mc.lookAt);
+		if (look) { REL(g_gpuOut); vclock_start(&g_mc.c, 0); g_mc.mon = NULL; }
+	}
 	if (!g_gpuOut && FAILED(IDXGISwapChain_GetContainingOutput(g_gpu.sc, &g_gpuOut))) { g_gpuOut = NULL; return FALSE; }
-	if (FAILED(IDXGIOutput_WaitForVBlank(g_gpuOut))) { REL(g_gpuOut); return FALSE; }
+	if (look) mon_clock_look(mon);
+	double from = perf_now();
+	if (FAILED(IDXGIOutput_WaitForVBlank(g_gpuOut))) { REL(g_gpuOut); vclock_start(&g_mc.c, 0); return FALSE; }
+	if (g_monClockOn) mon_clock_wake(from, perf_now());
 	return TRUE;
+}
+// A display's refresh period in ms from its name, exact (59.94 Hz isn't 60); 0: not known.
+static double display_period(const WCHAR *name)
+{
+	HMODULE u = GetModuleHandleA("user32.dll");
+	LONG (WINAPI *sizes)(UINT32, UINT32 *, UINT32 *) = (void *)GetProcAddress(u, "GetDisplayConfigBufferSizes");
+	LONG (WINAPI *query)(UINT32, UINT32 *, DISPLAYCONFIG_PATH_INFO *, UINT32 *, DISPLAYCONFIG_MODE_INFO *, DISPLAYCONFIG_TOPOLOGY_ID *) =
+		(void *)GetProcAddress(u, "QueryDisplayConfig");
+	LONG (WINAPI *info)(DISPLAYCONFIG_DEVICE_INFO_HEADER *) = (void *)GetProcAddress(u, "DisplayConfigGetDeviceInfo");
+	UINT32 np = 0, nm = 0;
+	double period = 0;
+	if (!sizes || !query || !info || sizes(QDC_ONLY_ACTIVE_PATHS, &np, &nm) != ERROR_SUCCESS || !np || !nm) return 0;
+	DISPLAYCONFIG_PATH_INFO *p = calloc(np, sizeof *p);
+	DISPLAYCONFIG_MODE_INFO *m = calloc(nm, sizeof *m);
+	if (p && m && query(QDC_ONLY_ACTIVE_PATHS, &np, p, &nm, m, NULL) == ERROR_SUCCESS)
+		for (UINT32 i = 0; i < np && !period; i++) {
+			DISPLAYCONFIG_SOURCE_DEVICE_NAME s;
+			memset(&s, 0, sizeof s);
+			s.header.type = DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME;
+			s.header.size = sizeof s;
+			s.header.adapterId = p[i].sourceInfo.adapterId;
+			s.header.id = p[i].sourceInfo.id;
+			DISPLAYCONFIG_RATIONAL r = p[i].targetInfo.refreshRate;
+			if (info(&s.header) == ERROR_SUCCESS && !lstrcmpiW(s.viewGdiDeviceName, name) && r.Numerator && r.Denominator)
+				period = 1000.0 * r.Denominator / r.Numerator;
+		}
+	free(p);
+	free(m);
+	return period >= 1 && period <= 50 ? period : 0; // (1000 to 20 Hz)
+}
+// Looks up the rate of the display the waits are for (g_gpuOut), which has to be the window's monitor
+// (mon), and starts the clock again. Without a rate DWM's times are used; another look comes in 10 s.
+static void mon_clock_look(HMONITOR mon)
+{
+	DXGI_OUTPUT_DESC d;
+	memset(&d, 0, sizeof d);
+	BOOL same = SUCCEEDED(IDXGIOutput_GetDesc(g_gpuOut, &d)) && d.Monitor == mon;
+	double period = same ? display_period(d.DeviceName) : 0, p, vb;
+	vclock_start(&g_mc.c, period);
+	g_mc.mon = mon;
+	g_mc.lookAt = perf_now() + 10000;
+	char name[32], line[160];
+	if (!WideCharToMultiByte(CP_ACP, 0, d.DeviceName, -1, name, sizeof name, NULL, NULL)) name[0] = 0;
+	snprintf(line, sizeof line, "%s, %.3f Hz%s", name, period > 0 ? 1000.0 / period : 0.0,
+		!same ? " (not the game's monitor: DWM's times)" : period > 0 ? "" : " (rate not found: DWM's times)");
+	static char last[160];
+	static int logs;
+	if (!strcmp(line, last)) return; // (looked up again after a pause, or as the waits still don't fit)
+	lstrcpynA(last, line, sizeof last);
+	g_mc.said = 0;
+	if (logs++ < 20) logf_("monitor clock: %s; DWM: %.3f Hz", line, dwm_refresh(&p, &vb) ? 1000.0 / p : 0.0);
+}
+// A wait for the vertical blank, from..to, for the clock; the log says when it starts or stops being used.
+static void mon_clock_wake(double from, double to)
+{
+	BOOL misfit = vclock_wake(&g_mc.c, from, to);
+	int say = misfit ? 2 : g_mc.c.ok ? 1 : 0;
+	static int logs;
+	if (!say || say == g_mc.said) return;
+	g_mc.said = say;
+	if (logs++ >= 20) return;
+	double p, vb;
+	if (say == 2) logf_("monitor clock: not used, the waits don't fit %.3f Hz: DWM's times", 1000.0 / g_mc.c.period);
+	else if (!dwm_refresh(&p, &vb)) logf_("monitor clock: used");
+	else logf_("monitor clock: used; DWM's next refresh is %.2f ms after this monitor's", next_refresh(g_mc.c.at, vb, p) - g_mc.c.at);
 }
 // A refresh with nothing new from the game: the last picture handed to the screen again, drawn by the
 // card from the textures it holds (no compose, no upload), so every refresh gets a picture. Only with
@@ -7244,6 +7394,18 @@ static BOOL present(void)
 // 1-4 ms before the refresh missed it, left the refresh empty and blocked the next present 4-8 ms.
 #define SUBMIT_LEAD 5.0  // ms: a new frame that can't be handed over this early gets a repeat first
 #define REPEAT_LEAD 7    // ms before the refresh: no new frame by then, the last picture again
+#define REFRESH_WAKE 1.0 // ms: the presenter may be back from the wait this long after a refresh
+// A new frame may come too late for the coming refresh (left ms away; period: ms between refreshes; take: ms a
+// new picture takes). TRUE: that refresh gets the last picture again, and the new one is drawn after it. Never
+// twice for one frame (waited: it has had its repeat), and not when a whole refresh is too short for a picture
+// anyway (waiting gains nothing). Up to 1.7.0 neither was checked: after the repeat the same test gave the same
+// answer, and g_presentEma only moves with new pictures. Above 60 Hz (at 74 Hz from 8.5 ms a picture, at 120 Hz
+// nearly always) almost only repeats reached the screen, with a few new pictures a second.
+static BOOL repeat_first(double left, double period, double take, BOOL waited)
+{
+	double need = take + SUBMIT_LEAD;
+	return !waited && left > 0 && left < need && need + REFRESH_WAKE < period;
+}
 // The wait for the next refresh after a picture: the display's vertical blank with the GPU path, the
 // compositor's next frame (DwmFlush) on the CPU path.
 static double g_lastVblank; // when the last refresh wait ended
@@ -7342,9 +7504,12 @@ static DWORD WINAPI presenter(void *unused)
 		}
 		// A new frame too late to be drawn before the coming refresh: that refresh gets the last
 		// picture again first (it would otherwise get nothing), and the new one goes to the next.
+		// (once for each new frame, also when the repeat couldn't be drawn: tried again and again, it could
+		// keep a core busy while the new picture never came)
 		if (repeatCap && dirty) {
-			double n1 = perf_now();
-			if (nextV - n1 < g_presentEma + SUBMIT_LEAD && nextV - n1 > 0 && g_perf.lastAny <= nextV - period) {
+			static BOOL waited; // the new frame has had its repeat
+			if (g_perf.lastAny <= nextV - period && repeat_first(nextV - perf_now(), period, g_presentEma, waited)) {
+				waited = TRUE;
 				perf_begin();
 				if (gpu_repeat()) {
 					perf_repeat(); if (g_timing) pace_wake(2);
@@ -7355,6 +7520,7 @@ static DWORD WINAPI presenter(void *unused)
 				SetEvent(g_dirtyEvent);           // wait would otherwise sleep to the next refresh's edge again)
 				continue;
 			}
+			waited = FALSE;
 		}
 		// Zoomed-out battle: nothing new on the screen surface since the last read (no copy from the game,
 		// same palette, not forced): no read. Woken by the game's small updates, the presenter re-read the
@@ -8408,6 +8574,7 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 		InterlockedExchange(&g_forcePresent, 1);
 		mark_dirty();
 	}
+	if (msg == WM_DISPLAYCHANGE) InterlockedExchange(&g_displayChanged, 1); // (gpu_wait_vblank looks again)
 	if (msg == WM_SIZE && wp == SIZE_MINIMIZED && keep_running()) wp = SIZE_RESTORED; // see h_IsIconic
 	if (msg == WM_ACTIVATEAPP && !wp && keep_running()) {
 		// The game clears its active flag (DAT_004e65a8) and its main loop then only sleeps

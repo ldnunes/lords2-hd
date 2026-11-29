@@ -150,6 +150,7 @@ HDVideos=0      the videos at their original detail
 Upscale=fsr     AMD FSR 1 (default); catmullrom = the scaling of 1.3, bilinear = softer still
 Renderer=cpu    the processor draws the picture instead of the graphics card (after a restart)
 RepeatFrames=0  a refresh with nothing new from the game shows nothing new (the counter then dips)
+MonitorClock=1  picture timing from the monitor the game is on, for several monitors with different rates (a test; default 0)
 FpsCounter=1    frames a second in the corner; 2 = detailed timings
 CursorScale=50  cursor size in percent
 FrameLimit=120  game frames a second; 0 = as fast as the CPU allows, as the original
