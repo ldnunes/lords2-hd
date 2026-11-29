@@ -8506,12 +8506,11 @@ static HRESULT WINAPI dd_set_cooperative_level(void *this_, HWND hwnd, DWORD fla
 	return DD_OK;
 }
 
-// The mode switch: the monitor stays as it is. The game's window becomes either a borderless
-// window over the whole monitor or, with Fullscreen=0, a normal window WindowScale times 640x480.
-static HRESULT WINAPI dd_set_display_mode(void *this_, DWORD w, DWORD h, DWORD bpp)
+// The game's window becomes either a borderless window over the whole monitor or, with
+// Fullscreen=0, a normal window WindowScale times 640x480.
+static void place_window(void)
 {
-	logf_("SetDisplayMode(%lu, %lu, %lu): keeping the desktop mode", (unsigned long)w, (unsigned long)h, (unsigned long)bpp);
-	if (!g_hwnd) return DD_OK;
+	if (!g_hwnd) return;
 	MONITORINFO mi = { sizeof mi };
 	GetMonitorInfoA(MonitorFromWindow(g_hwnd, MONITOR_DEFAULTTOPRIMARY), &mi);
 	if (g_fullscreen) {
@@ -8536,10 +8535,45 @@ static HRESULT WINAPI dd_set_display_mode(void *this_, DWORD w, DWORD h, DWORD b
 	view_rect(&v);
 	logf_("picture at %ld,%ld %ldx%ld", v.left, v.top, v.right - v.left, v.bottom - v.top);
 	mark_dirty();
+}
+
+// The mode switch: the monitor stays as it is (place_window).
+static HRESULT WINAPI dd_set_display_mode(void *this_, DWORD w, DWORD h, DWORD bpp)
+{
+	logf_("SetDisplayMode(%lu, %lu, %lu): keeping the desktop mode", (unsigned long)w, (unsigned long)h, (unsigned long)bpp);
+	place_window();
 	return DD_OK;
 }
 
 static HRESULT WINAPI dd_wait_vblank(void *this_, DWORD flags, HANDLE ev) { return DD_OK; }
+
+// The game's own "Full screen" option, on its Options scroll (DAT_0053f228, kept in lords2.inf).
+// Off, the game took its windowed DirectDraw path (FUN_0042e5c0: a normal cooperative level, its window
+// sized to the frame, its frame copy a Blt with no source rectangle), which the patch never drew: the
+// window stayed black. The patch does the windowing ([Display] Fullscreen), so the game always takes
+// its full-screen path (hd_DirectDrawCreate), and its option switches the patch's window instead.
+#define GAME_FULL_SCREEN (*(int *)0x0053f228)
+static void (*o_full_screen_option)(void);
+static void h_full_screen_option(void) // FUN_00434b10, the option's switch
+{
+	// as the game's own switch: back to the county map or the battle, redrawn
+	*(BYTE *)0x004eac50 = *(int *)0x0057c8fc == 0 ? 0 : 0x29;
+	*(int *)0x0057d340 = 2;
+	g_fullscreen = !g_fullscreen;
+	ini_set("Display", "Fullscreen", g_fullscreen);
+	logf_("the game's Full screen option: %s", g_fullscreen ? "the whole monitor" : "a window");
+	place_window();
+}
+// The Options scroll (FUN_004152ea) shows the option from the flag: 1 is "Full screen: ON", 0 "OFF" with
+// the windowed path's "(F5 key re-sizes window to 640x480)" under it. While it draws, the flag shows the
+// patch's window: 2 is "OFF" without that line (F5 only works on the game's windowed path).
+static void (*o_options_scroll)(void);
+static void h_options_scroll(void)
+{
+	GAME_FULL_SCREEN = g_fullscreen ? 1 : 2;
+	o_options_scroll();
+	GAME_FULL_SCREEN = 1;
+}
 
 static void *vt_dd[] = {
 	no_interface, add_ref, dd_release, dd_ok0 /* Compact */, dd_create_clipper, dd_create_palette,
@@ -8561,6 +8595,9 @@ HRESULT WINAPI hd_DirectDrawCreate(GUID *guid, void **out, IUnknown *outer)
 	dd->refs = 1;
 	*out = dd;
 	logf_("DirectDrawCreate: emulated");
+	// The game picks its path from the flag right after this (h_full_screen_option)
+	if (GAME_FULL_SCREEN != 1) logf_("the game's Full screen option was off: its full-screen path all the same, in %s", g_fullscreen ? "the whole monitor" : "a window");
+	GAME_FULL_SCREEN = 1;
 	return DD_OK;
 }
 
@@ -19589,6 +19626,9 @@ static void install(void)
 		o_show_frame = make_trampoline((BYTE *)0x00452160, sizeof kShowPrologue);
 		if (o_show_frame) redirect((BYTE *)0x00452160, sizeof kShowPrologue, h_show_frame);
 	}
+	static const BYTE kOptionPrologue[] = { 0x55, 0x8B, 0xEC, 0x53, 0x56, 0x57 }; // push ebp; mov ebp,esp; push ebx; push esi; push edi
+	hook_code((BYTE *)0x00434b10, kOptionPrologue, sizeof kOptionPrologue, h_full_screen_option, &o_full_screen_option);
+	hook_code((BYTE *)0x004152ea, kOptionPrologue, sizeof kOptionPrologue, h_options_scroll, &o_options_scroll);
 	static const BYTE kCellPrologue[] = { 0x55, 0x8B, 0xEC, 0x83, 0xEC, 0x0C };
 	static const BYTE kSpecialPrologue[] = { 0x55, 0x8B, 0xEC, 0x53, 0x56, 0x57 };
 	static const BYTE kBlitPrologue[] = { 0x55, 0x8B, 0xEC, 0x53, 0x56, 0x57 };
