@@ -411,6 +411,115 @@ TEST(fsr_flat_stays_flat)
 	CHECK(!fsr_rcas(NULL, 8, NULL, 7, 10, 8));  // too narrow
 }
 
+// FSR's 2x step with the pixels the HD art covers left out (a battle zoomed in with the wheel, drawn on the
+// CPU, dropped to a few pictures a second and slowed the battle with it).
+TEST(fsr_easu_skip_leaves_only_those_blocks)
+{
+	int w = 96, h = 64;
+	DWORD *src = malloc(w * h * 4), *full = malloc(w * h * 16), *part = malloc(w * h * 16);
+	BYTE *skip = malloc(w * h);
+	REQUIRE(src && full && part && skip);
+	for (int i = 0; i < w * h; i++) { src[i] = t_rand() & 0xffffff; skip[i] = t_rand() % 3 != 0; }
+	for (int i = 0; i < w * h * 4; i++) part[i] = 0xdeadbeef;
+	REQUIRE(fsr_easu(src, w, h, w, full, 2 * w, 2 * h, 2 * w));
+	REQUIRE(fsr_easu_skip(src, w, h, w, part, 2 * w, 2 * h, 2 * w, skip));
+	int bad = 0;
+	for (int y = 0; y < 2 * h; y++)
+		for (int x = 0; x < 2 * w; x++)
+			if (part[y * 2 * w + x] != (skip[(y / 2) * w + x / 2] ? 0xdeadbeef : full[y * 2 * w + x])) bad++;
+	CHECK_EQ(bad, 0);
+	// not the 2x step: nothing is left out (and the next call without a mask leaves nothing out either)
+	DWORD *o1 = malloc(150 * 100 * 4), *o2 = malloc(150 * 100 * 4);
+	REQUIRE(o1 && o2);
+	REQUIRE(fsr_easu(src, w, h, w, o1, 150, 100, 150));
+	REQUIRE(fsr_easu_skip(src, w, h, w, o2, 150, 100, 150, skip));
+	CHECK(!memcmp(o1, o2, 150 * 100 * 4));
+	REQUIRE(fsr_easu(src, w, h, w, part, 2 * w, 2 * h, 2 * w));
+	CHECK(!memcmp(full, part, (size_t)w * h * 16));
+	free(src); free(full); free(part); free(skip); free(o1); free(o2);
+}
+
+TEST(battle_double_same_picture_with_skip)
+{
+	typeof(g_bt) keep = g_bt;
+	int keepW = g_frameW, keepOff = g_off;
+	int lw = 320, lh = 160, mapW = 256, bands = (lh + BT_BAND - 1) / BT_BAND;
+	g_frameW = 640; g_off = 0;
+	int pitch = 640, rows = lh + 24, n = g_frameW * rows;
+	BYTE *copy = malloc(pitch * rows), *s = malloc(n), *v = malloc(n), *skip = malloc(lw * lh);
+	DWORD *l = malloc((size_t)n * 16), *pic = malloc(lw * lh * 4), *a = malloc(lw * lh * 16), *b = malloc(lw * lh * 16);
+	REQUIRE(copy && s && v && skip && l && pic && a && b);
+	for (int i = 0; i < pitch * rows; i++) copy[i] = t_rand() & 255;
+	for (int i = 0; i < n; i++) {       // HD art on most pixels; on some it no longer matches the frame
+		v[i] = t_rand() % 8 != 0;
+		s[i] = t_rand() % 8 ? copy[i] : copy[i] ^ 1;
+	}
+	for (int i = 0; i < n * 4; i++) l[i] = t_rand() & 0xffffff;
+	for (int i = 0; i < lw * lh; i++) pic[i] = t_rand() & 0xffffff;
+	memset(&g_bt, 0, sizeof g_bt);
+	g_bt.pic = pic; g_bt.copy = copy; g_bt.pitch = pitch; g_bt.lw = lw; g_bt.lh = lh; g_bt.mapW = mapW;
+	g_bt.btL = l; g_bt.btS = s; g_bt.btV = v; g_bt.skip = skip; g_bt.big = g_bt.easu = TRUE;
+	for (int c = 0; c < 3; c++) {       // HD art on, with a drop-down open over it, and HD art off
+		g_bt.btOn = c != 2;
+		g_bt.mx0 = c == 1 ? 40 : 0; g_bt.mx1 = c == 1 ? 120 : 0; g_bt.my1 = c == 1 ? 100 : 0;
+		for (int i = 0; i < lw * lh * 4; i++) { a[i] = 0x111111; b[i] = 0xdeadbeef; }
+		g_bt.pic2 = a;
+		REQUIRE(fsr_easu(pic, lw, lh, lw, a, 2 * lw, 2 * lh, 2 * lw));
+		pool_run(bands, bt_double_job);
+		g_bt.pic2 = b;
+		pool_run(bands, bt_skip_job);
+		int left = 0;
+		for (int i = 0; i < lw * lh; i++) left += skip[i];
+		if (c == 2) CHECK_EQ(left, 0); else CHECK(left > lw * lh / 4);
+		REQUIRE(fsr_easu_skip(pic, lw, lh, lw, b, 2 * lw, 2 * lh, 2 * lw, skip));
+		pool_run(bands, bt_double_job);
+		CHECK(!memcmp(a, b, (size_t)lw * lh * 16));   // the same picture, pixel for pixel
+	}
+	g_bt = keep; g_frameW = keepW; g_off = keepOff;
+	free(copy); free(s); free(v); free(skip); free(l); free(pic); free(a); free(b);
+}
+
+static volatile LONG t_nwBands[40], t_nwOther;
+static DWORD t_nwCaller;
+static void t_nw_job(int band, int me) { (void)me; InterlockedIncrement(&t_nwBands[band]); if (GetCurrentThreadId() != t_nwCaller) InterlockedIncrement(&t_nwOther); }
+static HANDLE t_nwHeld, t_nwFree;
+static DWORD WINAPI t_nw_hold(void *unused)
+{
+	(void)unused;
+	EnterCriticalSection(&g_poolLock);
+	SetEvent(t_nwHeld);
+	WaitForSingleObject(t_nwFree, 10000);
+	LeaveCriticalSection(&g_poolLock);
+	return 0;
+}
+TEST(pool_run_nowait_never_waits_for_busy_threads)
+{
+	t_nwCaller = GetCurrentThreadId();
+	memset((void *)t_nwBands, 0, sizeof t_nwBands);
+	pool_run_nowait(40, t_nw_job);          // free: as pool_run, every band once
+	int wrong = 0;
+	for (int i = 0; i < 40; i++) wrong += t_nwBands[i] != 1;
+	CHECK_EQ(wrong, 0);
+	t_nwHeld = CreateEventA(NULL, FALSE, FALSE, NULL);
+	t_nwFree = CreateEventA(NULL, FALSE, FALSE, NULL);
+	HANDLE th = CreateThread(NULL, 0, t_nw_hold, NULL, 0, NULL);
+	REQUIRE(t_nwHeld && t_nwFree && th);
+	REQUIRE(WaitForSingleObject(t_nwHeld, 5000) == WAIT_OBJECT_0);
+	memset((void *)t_nwBands, 0, sizeof t_nwBands);
+	t_nwOther = 0;
+	DWORD t0 = GetTickCount();
+	pool_run_nowait(40, t_nw_job);          // busy: back at once, every band done once, by the caller
+	CHECK(GetTickCount() - t0 < 3000);
+	wrong = 0;
+	for (int i = 0; i < 40; i++) wrong += t_nwBands[i] != 1;
+	CHECK_EQ(wrong, 0);
+	CHECK_EQ(t_nwOther, 0);
+	CHECK(WaitForSingleObject(th, 0) == WAIT_TIMEOUT);   // (the threads were busy all along)
+	SetEvent(t_nwFree);
+	WaitForSingleObject(th, 5000);
+	CloseHandle(th); CloseHandle(t_nwHeld); CloseHandle(t_nwFree);
+}
+
 TEST(colour_mixing)
 {
 	for (int i = 0; i < 1000; i++) {

@@ -638,12 +638,14 @@ static void pool_start(void)
 // Runs job over bands 0 .. bands-1 on all the threads; back when every band is done.
 // (from the presenter and, for the battle's stamps, the game thread: one at a time, g_poolLock)
 static CRITICAL_SECTION g_poolLock;
-static void pool_run(int bands, void (*job)(int band, int me))
+static void pool_init(void)
 {
 	static LONG init;
 	if (InterlockedCompareExchange(&init, 1, 0) == 0) { InitializeCriticalSection(&g_poolLock); InterlockedExchange(&init, 2); }
 	while (init != 2) Sleep(0);
-	EnterCriticalSection(&g_poolLock);
+}
+static void pool_locked(int bands, void (*job)(int band, int me))   // (g_poolLock held)
+{
 	pool_start();
 	g_cr.job = job;
 	g_cr.bands = bands;
@@ -652,7 +654,24 @@ static void pool_run(int bands, void (*job)(int band, int me))
 	for (int i = 0; i < helpers; i++) SetEvent(g_cr.go[i]);
 	cr_work(g_cr.threads - 1);
 	if (helpers) WaitForMultipleObjects(helpers, g_cr.idle, TRUE, INFINITE);
+}
+static void pool_run(int bands, void (*job)(int band, int me))
+{
+	pool_init();
+	EnterCriticalSection(&g_poolLock);
+	pool_locked(bands, job);
 	LeaveCriticalSection(&g_poolLock);
+}
+// As pool_run, but with the threads busy the caller does the whole job itself at once instead of waiting for
+// them (a job that doesn't use me).
+static void pool_run_nowait(int bands, void (*job)(int band, int me))
+{
+	pool_init();
+	if (TryEnterCriticalSection(&g_poolLock)) {
+		pool_locked(bands, job);
+		LeaveCriticalSection(&g_poolLock);
+	}
+	else for (int b = 0; b < bands; b++) job(b, 0);
 }
 // src (sw x sh, stride sstride pixels) -> dst (dw x dh, stride dstride), BGRX
 static BOOL resize_cr(const DWORD *src, int sw, int sh, int sstride, DWORD *dst, int dw, int dh, int dstride)
@@ -687,6 +706,7 @@ static struct {
 	float *lin; int linCap;            // the source as r, g, b, luma floats (0 .. 1; luma = r/2 + g + b/2)
 	float sx, sy;                      // source pixels per output pixel
 	float scale;                       // RCAS: exp2(-sharpness)
+	const BYTE *skip;                  // EASU: sw x sh, 1 = this pixel's 2x2 block is left as it is, or NULL (fsr_easu_skip)
 } g_fsr;
 #define FSR_BAND 16
 static void easu_prep_job(int band, int me)
@@ -739,7 +759,9 @@ static void easu_job(int band, int me)
 		int ry[4];                                      // rows -1 .. +2 around the pixel, clamped
 		for (int k = 0; k < 4; k++) { int r = iy - 1 + k; ry[k] = r < 0 ? 0 : r >= sh ? sh - 1 : r; }
 		DWORD *out = g_fsr.dst + (size_t)y * g_fsr.dstride;
+		const BYTE *skip = g_fsr.skip ? g_fsr.skip + (size_t)(y / 2) * sw : NULL;
 		for (int x = 0; x < g_fsr.dw; x++) {
+			if (skip && skip[x / 2]) continue;
 			float px = (x + 0.5f) * g_fsr.sx - 0.5f, fx = floorf(px);
 			int ix = (int)fx; px -= fx;
 			int cx[4];
@@ -788,8 +810,8 @@ static void easu_job(int band, int me)
 		}
 	}
 }
-// src (sw x sh) -> dst (dw x dh), BGRX, both with strides in pixels
-static BOOL fsr_easu(const DWORD *src, int sw, int sh, int sstride, DWORD *dst, int dw, int dh, int dstride)
+// src (sw x sh) -> dst (dw x dh), BGRX, both with strides in pixels; skip: see g_fsr (only for the 2x step)
+static BOOL fsr_easu_skip(const DWORD *src, int sw, int sh, int sstride, DWORD *dst, int dw, int dh, int dstride, const BYTE *skip)
 {
 	if (sw <= 0 || sh <= 0 || dw <= 0 || dh <= 0) return FALSE;
 	if (sw * sh > g_fsr.linCap) {
@@ -802,8 +824,14 @@ static BOOL fsr_easu(const DWORD *src, int sw, int sh, int sstride, DWORD *dst, 
 	g_fsr.dst = dst; g_fsr.dw = dw; g_fsr.dh = dh; g_fsr.dstride = dstride;
 	g_fsr.sx = (float)sw / dw; g_fsr.sy = (float)sh / dh;
 	pool_run((sh + FSR_BAND - 1) / FSR_BAND, easu_prep_job);
+	g_fsr.skip = dw == 2 * sw && dh == 2 * sh ? skip : NULL;
 	pool_run((dh + FSR_BAND - 1) / FSR_BAND, easu_job);
+	g_fsr.skip = NULL;
 	return TRUE;
+}
+static BOOL fsr_easu(const DWORD *src, int sw, int sh, int sstride, DWORD *dst, int dw, int dh, int dstride)
+{
+	return fsr_easu_skip(src, sw, sh, sstride, dst, dw, dh, dstride, NULL);
 }
 // RCAS, four pixels at a time in SSE2: each pixel from itself and the four around it (b above,
 // d left, f right, h below), as FsrRcasF with its noise removal (FSR_RCAS_DENOISE).
@@ -2295,6 +2323,8 @@ static void bt_flush_job(int band, int me)
 	for (int i = 0; i < g_btQN; i++) if (g_btQ[i].y < r1 && g_btQ[i].y + g_btQ[i].h > r0) bt_apply(&g_btQ[i], r0, r1);
 }
 static void pool_run(int bands, void (*job)(int band, int me));
+static void pool_run_nowait(int bands, void (*job)(int band, int me));
+static BOOL bt_published(void);
 static int g_btLastQN;          // Timing: stamps in the last flush
 static double g_frameGapMax;     // Timing: longest gap between game frames since the last scroll step
 static void bt_flush(void)
@@ -2303,7 +2333,10 @@ static void bt_flush(void)
 	if (!g_btQN) return;
 	// (marked at queue time too, but a copy to the screen in between would have cleared the marks)
 	for (int i = 0; i < g_btQN; i++) rows_dirty(g_btDirty, g_btQ[i].y, g_btQ[i].y + g_btQ[i].h);
-	if (g_btLayer && g_back) pool_run((g_frameH + BT_FLUSH_BAND - 1) / BT_FLUSH_BAND, bt_flush_job);
+	// The game's own drawing doesn't wait for the picture being built: the game runs at most one battle step
+	// a frame, so every wait here slowed the battle itself. (Pictures are built from the published layers,
+	// not the ones stamped here; before the first copy they read these, so it waits as before.)
+	if (g_btLayer && g_back) (bt_published() ? pool_run_nowait : pool_run)((g_frameH + BT_FLUSH_BAND - 1) / BT_FLUSH_BAND, bt_flush_job);
 	g_btQN = 0;
 }
 static void bt_queue(const BYTE *idx, const DWORD *hd, int x, int y, int w, int h)
@@ -3733,6 +3766,7 @@ static void tile_overlay(const PALETTEENTRY *pal, int sx, int sw)
 // draws them again, while the screen still shows the finished frame - every troop blinked between
 // the HD and the original sprite. Rows are copied over with the frame, under g_lock.
 static DWORD *g_btLayerS;
+static BOOL bt_published(void) { return g_btLayerS != NULL; }
 static BYTE *g_btShadowS, *g_btValidS;
 
 // The same for the HD sprites of the map and the screens (dialogs, scrolls, the side panel): while
@@ -5947,9 +5981,12 @@ static volatile LONG g_btMiss; // Timing=1: battlefield pixels whose HD art did 
 static struct {
 	DWORD *pic, *pic2; const BYTE *copy, *frame; int pitch, lw, lh, mapW;
 	const DWORD *btL; const BYTE *btS, *btV; BOOL btOn, big, menu, easu;
+	BYTE *skip;      // lw x lh: the pixels bt_double_job stamps with HD art (bt_skip_job), for fsr_easu_skip
 	int mx0, mx1, my1, lx, fy0;
 } g_bt;
 #define BT_IN_MENU(sx, sy) ((sx) >= g_bt.mx0 && (sx) < g_bt.mx1 && (sy) >= 48 && (sy) < g_bt.my1)
+// Does the HD art cover picture pixel (sx, sy), the frame's pixel f, which holds v?
+#define BT_STAMPED(f, v, sx, sy) (g_bt.btV[f] && (v) == g_bt.btS[f] && !BT_IN_MENU(sx, sy))
 static void bt_row(int sy)
 {
 	int lw = g_bt.lw, mapW = g_bt.mapW, pitch = g_bt.pitch;
@@ -6031,6 +6068,22 @@ static void bt_rows_job(int band, int me)
 	int y1 = min(g_bt.lh, (band + 1) * BT_BAND);
 	for (int sy = band * BT_BAND; sy < y1; sy++) bt_row(sy);
 }
+// Which pixels bt_double_job will stamp. FSR's 2x step on the CPU leaves them out: nearly the whole battlefield
+// is HD art, and upscaling what the art then covers took most of a zoomed-in picture's time (35-40 ms on 16
+// threads at 1080p) and kept the threads the game needs for its own drawing (bt_flush), which slowed the battle.
+static void bt_skip_job(int band, int me)
+{
+	(void)me;
+	int lw = g_bt.lw, mapW = g_bt.mapW, y1 = min(g_bt.lh, (band + 1) * BT_BAND);
+	for (int y = band * BT_BAND; y < y1; y++) {
+		BYTE *o = g_bt.skip + (size_t)y * lw;
+		memset(o, 0, lw);
+		if (!g_bt.btOn || y < 48) continue;
+		int fy = 24 + y - 48, f0 = fy * g_frameW + g_off + PANEL_X - mapW;
+		const BYTE *row = g_bt.copy + fy * g_bt.pitch + g_off + PANEL_X - mapW;
+		for (int sx = 0; sx < mapW; sx++) o[sx] = BT_STAMPED(f0 + sx, row[sx], sx, y);
+	}
+}
 static void bt_double_job(int band, int me)
 {
 	(void)me;
@@ -6059,7 +6112,7 @@ static void bt_double_job(int band, int me)
 			for (int sx = 0; sx < mapW; sx++) {
 				int f = f0 + sx;
 				if (g_bt.btV[f] && row[sx] != g_bt.btS[f]) miss++; // (Timing: HD art known but not matching the frame: shown 1x)
-				if (!g_bt.btV[f] || row[sx] != g_bt.btS[f] || BT_IN_MENU(sx, y)) continue;
+				if (!BT_STAMPED(f, row[sx], sx, y)) continue;
 				const DWORD *h = g_bt.btL + f * 4;
 				o0[2 * sx] = h[0]; o0[2 * sx + 1] = h[1];
 				o1[2 * sx] = h[2]; o1[2 * sx + 1] = h[3];
@@ -6515,7 +6568,16 @@ static BOOL present_battle(const PALETTEENTRY *pal, BOOL palSame)
 		// (the doubling stays bilinear even with Catmull-Rom: at 3392x1920 two Catmull-Rom passes
 		// took 25-44 ms a picture; the final stretch is Catmull-Rom). With FSR on the CPU: EASU,
 		// then the HD layer stamped.
-		g_bt.easu = g_upscaleCR == 2 && !gpu_drawing() && fsr_easu(curPic, lw, lh, lw, curPic2, 2 * lw, 2 * lh, 2 * lw);
+		g_bt.easu = FALSE;
+		if (g_upscaleCR == 2 && !gpu_drawing()) {
+			// (only with the published layers, which can't change while this picture is built: the pixels
+			// left out here are the very ones bt_double_job stamps)
+			static BYTE *skip;
+			if (g_btLayerS && !skip) skip = malloc((size_t)lw * lh);
+			g_bt.skip = g_btLayerS ? skip : NULL;
+			if (g_bt.skip) pool_run((lh + BT_BAND - 1) / BT_BAND, bt_skip_job);
+			g_bt.easu = fsr_easu_skip(curPic, lw, lh, lw, curPic2, 2 * lw, 2 * lh, 2 * lw, g_bt.skip);
+		}
 		InterlockedExchange(&g_btMiss, 0);
 		pool_run((lh + BT_BAND - 1) / BT_BAND, bt_double_job);
 		// A picture with most of the battlefield in the 1x art (the HD layer not matching this frame for a
