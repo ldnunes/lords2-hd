@@ -439,6 +439,30 @@ TEST(fsr_easu_skip_leaves_only_those_blocks)
 	free(src); free(full); free(part); free(skip); free(o1); free(o2);
 }
 
+// Runs of every length, from the row's edges too: a run's pixels are done four at a time and the rest one by
+// one, and each must be what the whole picture's EASU gives.
+TEST(fsr_easu_skip_runs_of_every_length)
+{
+	int w = 101, h = 48;   // (an odd width)
+	DWORD *src = malloc(w * h * 4), *full = malloc(w * h * 16), *part = malloc(w * h * 16);
+	BYTE *skip = malloc(w * h);
+	REQUIRE(src && full && part && skip);
+	for (int i = 0; i < w * h; i++) src[i] = t_rand() & 0xffffff;
+	for (int y = 0; y < h; y++)   // row y: runs of y + 1 kept pixels, y / 2 + 1 skipped ones between them
+		for (int x = 0; x < w; x++) skip[y * w + x] = x % (y + 1 + y / 2 + 1) > y;
+	memset(skip + (h - 2) * w, 0, w);   // nothing left out, and the whole row
+	memset(skip + (h - 1) * w, 1, w);
+	for (int i = 0; i < w * h * 4; i++) part[i] = 0xdeadbeef;
+	REQUIRE(fsr_easu(src, w, h, w, full, 2 * w, 2 * h, 2 * w));
+	REQUIRE(fsr_easu_skip(src, w, h, w, part, 2 * w, 2 * h, 2 * w, skip));
+	int bad = 0;
+	for (int y = 0; y < 2 * h; y++)
+		for (int x = 0; x < 2 * w; x++)
+			if (part[y * 2 * w + x] != (skip[(y / 2) * w + x / 2] ? 0xdeadbeef : full[y * 2 * w + x])) bad++;
+	CHECK_EQ(bad, 0);
+	free(src); free(full); free(part); free(skip);
+}
+
 TEST(battle_double_same_picture_with_skip)
 {
 	typeof(g_bt) keep = g_bt;
