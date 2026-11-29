@@ -33,6 +33,10 @@ Current version: **1.8.0** · [Download](https://github.com/skaldic/lords2-hd/re
   (`BlueShield=0`: grey, as in the original).
 - **Drawing on the graphics card**: a new picture that comes late waits for one repeat of the last one
   at most. Before, on screens above 60 Hz, only a few new pictures a second could reach the screen.
+- **Drawing on the processor with FSR**: zoomed-in battles run faster, because FSR now skips the parts
+  of the battlefield that HD art covers.
+- **Custom maps**: the county minimap no longer shows another map's shading over a custom map. A custom
+  map's minimap is the game's own, enlarged.
 - **Updates add new settings to your `lords2hd.ini`** and change nothing else in it, and the zip no
   longer has an ini that would replace yours.
 

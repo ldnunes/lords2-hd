@@ -84,6 +84,8 @@ NEW IN 1.8.0
 - The HD county map's roads are as bright as the original's; the blue lord's battle shield is blue (BlueShield=0: grey)
 - Drawing on the graphics card: a late new picture waits for one repeat of the last one at most
   (before, screens above 60 Hz could get only a few new pictures a second)
+- Drawing on the processor with FSR: zoomed-in battles run faster (FSR skips what the HD art covers)
+- Custom maps: the county minimap no longer shows another map's shading (it's the game's own, enlarged)
 - Updates add their new settings to your lords2hd.ini and change nothing else in it (see UPDATING)
 
 NEW IN 1.7.0
