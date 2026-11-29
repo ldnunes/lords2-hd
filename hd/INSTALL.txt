@@ -37,8 +37,12 @@ MULTIPLAYER
   battle movement and Enemy tactics stay off in multiplayer. The game keeps running when you switch windows, so nobody waits for you.
 - BATTLE CONTROLS: each player plays their own, Classic or Modern, unless the host's lords2hd.ini
   [Game] has HostBattleControls=Classic or Modern (Any, the default: each their own). If any
-  player doesn't have this same version of the patch, everyone plays Classic. An order given while
-  the battle is paused goes out when it runs again.
+  player doesn't have this same version of the patch, everyone plays Classic. A Modern order given
+  while the battle is paused goes out when it runs again. In Classic, clicks give no orders
+  while it's paused, as in the original game.
+- 1.7.0 and 1.8.0 players can play together. Everyone then plays Classic, with the original rules:
+  the campaign fixes are off. The game doesn't show a message about this, so for Modern or the host's
+  fixes, every player needs 1.8.0.
 - MULTIPLAYER LOGS: each multiplayer game writes a folder lords2hd-mp\<date and time>\ with what is
   needed to debug the session (versions, settings, all the logs and a summary of the session; the
   logs of all players share one clock, so they line up). If a game desyncs or crashes, every player zips their folder for that game and posts it
@@ -89,6 +93,8 @@ NEW IN 1.8.0
 - Drawing on the graphics card: a late new picture waits for one repeat of the last one at most
   (before, screens above 60 Hz could get only a few new pictures a second)
 - Drawing on the processor with FSR: zoomed-in battles run faster (FSR skips what the HD art covers)
+- Slow ground in battles (PathCountersFix, single player): the game's own route search now counts it in
+  the bottom third of the field too. It doesn't matter with A* routes on (the default)
 - Custom maps: the county minimap no longer shows another map's shading (it's the game's own, enlarged)
 - The game's own Full screen option (on its Options scroll): turning it off now puts the game in a
   window (before, the window could stay black, at every later start too). It switches Fullscreen in
