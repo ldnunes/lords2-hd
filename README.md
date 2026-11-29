@@ -367,6 +367,11 @@ other mods.
 
 ![The Performance tab and the FPS counter](https://github.com/skaldic/lords2-hd/releases/latest/download/performance.jpg)
 
+With Battle zoom-out on, `Seasons` (Display, Seasonal Town Center) also makes the battlefields and their minimap
+follow the season, from the next battle, where `lords2hd\sprites` or `lords2hd.pak` has seasonal tiles for them.
+`SoftShadows=1` (off by default, only in `lords2hd.ini`, after a restart), also with Battle zoom-out on, makes troops'
+shadows darken the ground, tinted for the season, instead of being black.
+
 Everything is saved in `lords2hd.ini` next to the exe; [hd/INSTALL.txt](hd/INSTALL.txt) lists all
 its keys and is also the readme that comes with the patch.
 
