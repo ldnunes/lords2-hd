@@ -29,6 +29,10 @@ Current version: **1.8.0** · [Download](https://github.com/skaldic/lords2-hd/re
 - **A darker Town Center**: the seasonal Town Center has a darker castle and darker peasants, on by
   default (F10 → Display → Darker Town Center; `DarkTownCenter=0`: the art as its artists made it).
   Adjusted from the art by AllYourBases and CaptainRoberts (see [NOTICE.md](NOTICE.md)).
+- **Seasonal battlefields**: with Battle zoom-out on, the open field, the castles and the battle minimap
+  follow the season (spring green, autumn gold, or winter snow with patches of bare ground) with `Seasons`
+  on, the default. A custom battle keeps the last campaign's season, or summer if none was played since
+  the game started. Optional: softer troop shadows, tinted for the season (`SoftShadows=1`; off by default).
 - The HD county map's roads are as bright as the original's, and the blue lord's shield in battles is blue
   (`BlueShield=0`: grey, as in the original).
 - **Drawing on the graphics card**: a new picture that comes late waits for one repeat of the last one
@@ -470,6 +474,10 @@ art by AllYourBases and CaptainRoberts (CaptainRoberts made the Town Center and 
 Town Center pictures were made with an AI image model, the idle serfs drawn by hand. Both were fitted to the game's pictures by the patch's tools; with the switch off the Town Center
 is the upscaled original. The darker look (Darker Town Center) is the same art with its brightness and contrast
 adjusted by `tools/town_dark.py`, after a darkened reference picture; nothing is repainted.
+
+The seasonal battlefield tiles (spring, autumn and winter) are the patch's own: the game's upscaled tiles,
+recoloured by `tools/season_battle.py` (no AI image model was used for that). Winter's patches of bare ground are put
+together by the patch as it draws the battlefield.
 
 The town screen has the original's grain put back over the upscaled picture. The voices are the
 game's own recordings, restored with [Lords2Resounded](https://github.com/gqzomer/Lords2Resounded)

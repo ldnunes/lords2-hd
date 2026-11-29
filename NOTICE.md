@@ -27,6 +27,9 @@ it. It will be taken down on request from the rights holders.
   its brightness and contrast adjusted by `tools/town_dark.py`, after a darkened reference picture; nothing is
   repainted, and the art is still AllYourBases' and CaptainRoberts'. Like the rest of the art, it is meant only for use with a copy of
   the game you own.
+- The seasonal battlefield tiles (the `t32_` files ending in `_spring`, `_autumn` and `_winter`) are not
+  community art: they are the game's own tiles, upscaled like the rest and recoloured by
+  `tools/season_battle.py`. No AI image model was used for the recolouring.
 - The videos' upscaled frames (`lords2hd.pak`, `videohd/`) are the game's own frames enlarged with
   Real-ESRGAN, blended half and half with the original frame and gently de-dithered.
 

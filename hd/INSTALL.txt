@@ -81,6 +81,10 @@ NEW IN 1.8.0
 - The seasonal Town Center has a darker castle and darker peasants, on by default (F10, Display,
   Darker Town Center; DarkTownCenter=0: the art as its artists made it). Adjusted from the art by
   AllYourBases and CaptainRoberts (see NOTICE.md)
+- Seasonal battlefields: with BattleZoom and Seasons on (both the default), the open field, the castles
+  and the battle minimap follow the season. A custom battle keeps the last campaign's season, or summer
+  if none was played since the game started. Optional, off by default: softer troop shadows, tinted for
+  the season (SoftShadows)
 - The HD county map's roads are as bright as the original's; the blue lord's battle shield is blue (BlueShield=0: grey)
 - Drawing on the graphics card: a late new picture waits for one repeat of the last one at most
   (before, screens above 60 Hz could get only a few new pictures a second)
