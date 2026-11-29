@@ -691,6 +691,7 @@ static struct {
 	float *lin; int linCap;            // the source as r, g, b, luma floats (0 .. 1; luma = r/2 + g + b/2)
 	float sx, sy;                      // source pixels per output pixel
 	float scale;                       // RCAS: exp2(-sharpness)
+	const BYTE *skip;                  // EASU: sw x sh, 1 = this pixel's 2x2 block is left as it is, or NULL (fsr_easu_skip)
 } g_fsr;
 #define FSR_BAND 16
 static void easu_prep_job(int band, int me)
@@ -732,68 +733,82 @@ static inline void easu_tap(float *ac, float *aw, float ox, float oy, float dx, 
 	*aw += w;
 	ac[0] += c[0] * w; ac[1] += c[1] * w; ac[2] += c[2] * w;
 }
+// Output pixels x0 .. x1-1 of row y. No test for skipped pixels in this loop: the compiler only does four
+// pixels at once without one (with it EASU took 1.8x the time for every picture, the map's too).
+static void easu_span(int y, int x0, int x1)
+{
+	int sw = g_fsr.sw, sh = g_fsr.sh;
+	const float *L = g_fsr.lin;
+	float py = (y + 0.5f) * g_fsr.sy - 0.5f, fy = floorf(py);
+	int iy = (int)fy; py -= fy;
+	int ry[4];                                      // rows -1 .. +2 around the pixel, clamped
+	for (int k = 0; k < 4; k++) { int r = iy - 1 + k; ry[k] = r < 0 ? 0 : r >= sh ? sh - 1 : r; }
+	DWORD *out = g_fsr.dst + (size_t)y * g_fsr.dstride;
+	for (int x = x0; x < x1; x++) {
+		float px = (x + 0.5f) * g_fsr.sx - 0.5f, fx = floorf(px);
+		int ix = (int)fx; px -= fx;
+		int cx[4];
+		for (int k = 0; k < 4; k++) { int c = ix - 1 + k; cx[k] = c < 0 ? 0 : c >= sw ? sw - 1 : c; }
+#define EP(col, row) (L + ((size_t)ry[row] * sw + cx[col]) * 4)
+		//    b c        columns 0..3 = x-1 .. x+2, rows 0..3 = y-1 .. y+2
+		//  e f g h
+		//  i j k l
+		//    n o
+		const float *b = EP(1, 0), *c = EP(2, 0), *e = EP(0, 1), *f = EP(1, 1), *g = EP(2, 1), *h = EP(3, 1);
+		const float *i = EP(0, 2), *j = EP(1, 2), *k = EP(2, 2), *l = EP(3, 2), *n = EP(1, 3), *o = EP(2, 3);
+#undef EP
+		float dx = 0, dy = 0, len = 0;
+		easu_set(&dx, &dy, &len, (1 - px) * (1 - py), b[3], e[3], f[3], g[3], j[3]);
+		easu_set(&dx, &dy, &len, px * (1 - py), c[3], f[3], g[3], h[3], k[3]);
+		easu_set(&dx, &dy, &len, (1 - px) * py, f[3], i[3], j[3], k[3], n[3]);
+		easu_set(&dx, &dy, &len, px * py, g[3], j[3], k[3], l[3], o[3]);
+		float dr = dx * dx + dy * dy;
+		if (dr < 1.0f / 32768) { dx = 1; dr = 1; } else dr = 1.0f / sqrtf(dr);
+		dx *= dr; dy *= dr;
+		len *= 0.5f; len *= len;
+		float stretch = (dx * dx + dy * dy) / fmaxf(fabsf(dx), fabsf(dy));
+		float l2x = 1 + (stretch - 1) * len, l2y = 1 - 0.5f * len;
+		float lob = 0.5f + (0.25f - 0.04f - 0.5f) * len, clp = 1.0f / lob;
+		float ac[3] = { 0, 0, 0 }, aw = 0;
+		easu_tap(ac, &aw, 0 - px, -1 - py, dx, dy, l2x, l2y, lob, clp, b);
+		easu_tap(ac, &aw, 1 - px, -1 - py, dx, dy, l2x, l2y, lob, clp, c);
+		easu_tap(ac, &aw, -1 - px, 1 - py, dx, dy, l2x, l2y, lob, clp, i);
+		easu_tap(ac, &aw, 0 - px, 1 - py, dx, dy, l2x, l2y, lob, clp, j);
+		easu_tap(ac, &aw, 0 - px, 0 - py, dx, dy, l2x, l2y, lob, clp, f);
+		easu_tap(ac, &aw, -1 - px, 0 - py, dx, dy, l2x, l2y, lob, clp, e);
+		easu_tap(ac, &aw, 1 - px, 1 - py, dx, dy, l2x, l2y, lob, clp, k);
+		easu_tap(ac, &aw, 2 - px, 1 - py, dx, dy, l2x, l2y, lob, clp, l);
+		easu_tap(ac, &aw, 2 - px, 0 - py, dx, dy, l2x, l2y, lob, clp, h);
+		easu_tap(ac, &aw, 1 - px, 0 - py, dx, dy, l2x, l2y, lob, clp, g);
+		easu_tap(ac, &aw, 1 - px, 2 - py, dx, dy, l2x, l2y, lob, clp, o);
+		easu_tap(ac, &aw, 0 - px, 2 - py, dx, dy, l2x, l2y, lob, clp, n);
+		float rw = aw != 0 ? 1.0f / aw : 0, rgb[3];
+		for (int q = 0; q < 3; q++) {
+			float mn = fminf(fminf(f[q], g[q]), fminf(j[q], k[q])), mx = fmaxf(fmaxf(f[q], g[q]), fmaxf(j[q], k[q]));
+			float v = ac[q] * rw;
+			v = v < mn ? mn : v > mx ? mx : v;      // dering: within the four nearest
+			rgb[q] = v * 255 + 0.5f;
+		}
+		out[x] = ((DWORD)rgb[0] << 16) | ((DWORD)rgb[1] << 8) | (DWORD)rgb[2];
+	}
+}
 static void easu_job(int band, int me)
 {
 	(void)me;
-	int y0 = band * FSR_BAND, y1 = min(g_fsr.dh, y0 + FSR_BAND), sw = g_fsr.sw, sh = g_fsr.sh;
-	const float *L = g_fsr.lin;
+	int y0 = band * FSR_BAND, y1 = min(g_fsr.dh, y0 + FSR_BAND), sw = g_fsr.sw;
 	for (int y = y0; y < y1; y++) {
-		float py = (y + 0.5f) * g_fsr.sy - 0.5f, fy = floorf(py);
-		int iy = (int)fy; py -= fy;
-		int ry[4];                                      // rows -1 .. +2 around the pixel, clamped
-		for (int k = 0; k < 4; k++) { int r = iy - 1 + k; ry[k] = r < 0 ? 0 : r >= sh ? sh - 1 : r; }
-		DWORD *out = g_fsr.dst + (size_t)y * g_fsr.dstride;
-		for (int x = 0; x < g_fsr.dw; x++) {
-			float px = (x + 0.5f) * g_fsr.sx - 0.5f, fx = floorf(px);
-			int ix = (int)fx; px -= fx;
-			int cx[4];
-			for (int k = 0; k < 4; k++) { int c = ix - 1 + k; cx[k] = c < 0 ? 0 : c >= sw ? sw - 1 : c; }
-#define EP(col, row) (L + ((size_t)ry[row] * sw + cx[col]) * 4)
-			//    b c        columns 0..3 = x-1 .. x+2, rows 0..3 = y-1 .. y+2
-			//  e f g h
-			//  i j k l
-			//    n o
-			const float *b = EP(1, 0), *c = EP(2, 0), *e = EP(0, 1), *f = EP(1, 1), *g = EP(2, 1), *h = EP(3, 1);
-			const float *i = EP(0, 2), *j = EP(1, 2), *k = EP(2, 2), *l = EP(3, 2), *n = EP(1, 3), *o = EP(2, 3);
-#undef EP
-			float dx = 0, dy = 0, len = 0;
-			easu_set(&dx, &dy, &len, (1 - px) * (1 - py), b[3], e[3], f[3], g[3], j[3]);
-			easu_set(&dx, &dy, &len, px * (1 - py), c[3], f[3], g[3], h[3], k[3]);
-			easu_set(&dx, &dy, &len, (1 - px) * py, f[3], i[3], j[3], k[3], n[3]);
-			easu_set(&dx, &dy, &len, px * py, g[3], j[3], k[3], l[3], o[3]);
-			float dr = dx * dx + dy * dy;
-			if (dr < 1.0f / 32768) { dx = 1; dr = 1; } else dr = 1.0f / sqrtf(dr);
-			dx *= dr; dy *= dr;
-			len *= 0.5f; len *= len;
-			float stretch = (dx * dx + dy * dy) / fmaxf(fabsf(dx), fabsf(dy));
-			float l2x = 1 + (stretch - 1) * len, l2y = 1 - 0.5f * len;
-			float lob = 0.5f + (0.25f - 0.04f - 0.5f) * len, clp = 1.0f / lob;
-			float ac[3] = { 0, 0, 0 }, aw = 0;
-			easu_tap(ac, &aw, 0 - px, -1 - py, dx, dy, l2x, l2y, lob, clp, b);
-			easu_tap(ac, &aw, 1 - px, -1 - py, dx, dy, l2x, l2y, lob, clp, c);
-			easu_tap(ac, &aw, -1 - px, 1 - py, dx, dy, l2x, l2y, lob, clp, i);
-			easu_tap(ac, &aw, 0 - px, 1 - py, dx, dy, l2x, l2y, lob, clp, j);
-			easu_tap(ac, &aw, 0 - px, 0 - py, dx, dy, l2x, l2y, lob, clp, f);
-			easu_tap(ac, &aw, -1 - px, 0 - py, dx, dy, l2x, l2y, lob, clp, e);
-			easu_tap(ac, &aw, 1 - px, 1 - py, dx, dy, l2x, l2y, lob, clp, k);
-			easu_tap(ac, &aw, 2 - px, 1 - py, dx, dy, l2x, l2y, lob, clp, l);
-			easu_tap(ac, &aw, 2 - px, 0 - py, dx, dy, l2x, l2y, lob, clp, h);
-			easu_tap(ac, &aw, 1 - px, 0 - py, dx, dy, l2x, l2y, lob, clp, g);
-			easu_tap(ac, &aw, 1 - px, 2 - py, dx, dy, l2x, l2y, lob, clp, o);
-			easu_tap(ac, &aw, 0 - px, 2 - py, dx, dy, l2x, l2y, lob, clp, n);
-			float rw = aw != 0 ? 1.0f / aw : 0, rgb[3];
-			for (int q = 0; q < 3; q++) {
-				float mn = fminf(fminf(f[q], g[q]), fminf(j[q], k[q])), mx = fmaxf(fmaxf(f[q], g[q]), fmaxf(j[q], k[q]));
-				float v = ac[q] * rw;
-				v = v < mn ? mn : v > mx ? mx : v;      // dering: within the four nearest
-				rgb[q] = v * 255 + 0.5f;
-			}
-			out[x] = ((DWORD)rgb[0] << 16) | ((DWORD)rgb[1] << 8) | (DWORD)rgb[2];
+		if (!g_fsr.skip) { easu_span(y, 0, g_fsr.dw); continue; }
+		const BYTE *skip = g_fsr.skip + (size_t)(y / 2) * sw;   // (the 2x step only: dw is 2 * sw)
+		for (int s = 0, e; s < sw; s = e) {                     // each run of pixels that isn't skipped
+			e = s + 1;
+			if (skip[s]) continue;
+			while (e < sw && !skip[e]) e++;
+			easu_span(y, 2 * s, 2 * e);
 		}
 	}
 }
-// src (sw x sh) -> dst (dw x dh), BGRX, both with strides in pixels
-static BOOL fsr_easu(const DWORD *src, int sw, int sh, int sstride, DWORD *dst, int dw, int dh, int dstride)
+// src (sw x sh) -> dst (dw x dh), BGRX, both with strides in pixels; skip: see g_fsr (only for the 2x step)
+static BOOL fsr_easu_skip(const DWORD *src, int sw, int sh, int sstride, DWORD *dst, int dw, int dh, int dstride, const BYTE *skip)
 {
 	if (sw <= 0 || sh <= 0 || dw <= 0 || dh <= 0) return FALSE;
 	if (sw * sh > g_fsr.linCap) {
@@ -806,8 +821,14 @@ static BOOL fsr_easu(const DWORD *src, int sw, int sh, int sstride, DWORD *dst, 
 	g_fsr.dst = dst; g_fsr.dw = dw; g_fsr.dh = dh; g_fsr.dstride = dstride;
 	g_fsr.sx = (float)sw / dw; g_fsr.sy = (float)sh / dh;
 	pool_run((sh + FSR_BAND - 1) / FSR_BAND, easu_prep_job);
+	g_fsr.skip = dw == 2 * sw && dh == 2 * sh ? skip : NULL;
 	pool_run((dh + FSR_BAND - 1) / FSR_BAND, easu_job);
+	g_fsr.skip = NULL;
 	return TRUE;
+}
+static BOOL fsr_easu(const DWORD *src, int sw, int sh, int sstride, DWORD *dst, int dw, int dh, int dstride)
+{
+	return fsr_easu_skip(src, sw, sh, sstride, dst, dw, dh, dstride, NULL);
 }
 // RCAS, four pixels at a time in SSE2: each pixel from itself and the four around it (b above,
 // d left, f right, h below), as FsrRcasF with its noise removal (FSR_RCAS_DENOISE).
@@ -2552,9 +2573,12 @@ static void stamp_sprite(const BYTE *buf, int index, int x, int y)
 // into 0x569590; FUN_00410cbd copies it and repaints every pixel holding 10..13 (four placeholder
 // shades) in its county's colour (0x52aff0: county per pixel). In HD: the picture's 2x version, its
 // placeholder pixels recoloured by their shade from the colours the game just used for that county.
+// The game only reads map01.pl8 to map15.pl8, so a custom map takes one of those names: the 2x
+// picture is only used when its own 1x copy is the picture the game loaded (a player's custom map
+// had England's shading drawn through its counties).
 #define MINI_PIC ((const BYTE *)0x00569590)
 #define MINI_COUNTY ((const BYTE *)0x0052aff0)
-static DWORD *g_miniHD; // 256x256 BGRX, NULL when the map has no HD file
+static DWORD *g_miniHD; // 256x256 BGRX, NULL when the map has no HD file or is not the one it was made from
 
 typedef void (__cdecl *mini_load_t)(unsigned);
 static mini_load_t o_mini_load;
@@ -2573,13 +2597,36 @@ static void __cdecl h_mini_load(unsigned which)
 	if (!f) return;
 	int frame = (which & 3) * 5 + 1, count = 0, off = 0;
 	WORD wh[2];
+	static BYTE pic[128 * 128]; // the 1x picture the 2x one was made from
+	BOOL other = FALSE;
 	if (afread(&count, 4, 1, f) == 1 && frame < count && !afseek(f, 4 + 4 * frame, SEEK_SET) && afread(&off, 4, 1, f) == 1 && off &&
-		!afseek(f, off, SEEK_SET) && afread(wh, 2, 2, f) == 2 && wh[0] == 128 && wh[1] == 128 && !afseek(f, 128 * 128, SEEK_CUR)) {
+		!afseek(f, off, SEEK_SET) && afread(wh, 2, 2, f) == 2 && wh[0] == 128 && wh[1] == 128 && afread(pic, 1, sizeof pic, f) == sizeof pic &&
+		!(other = memcmp(pic, MINI_PIC, sizeof pic) != 0)) {
 		g_miniHD = malloc(256 * 256 * 4);
 		if (g_miniHD && afread(g_miniHD, 4, 256 * 256, f) != 256 * 256) { free(g_miniHD); g_miniHD = NULL; }
 	}
 	afclose(f);
-	logf_("minimap %s variant %u%s", base, which & 3, g_miniHD ? ": HD" : "");
+	logf_("minimap %s variant %u%s", base, which & 3, g_miniHD ? ": HD" : other ? ": another map's picture (a custom map), shown as the game draws it" : "");
+}
+
+// A minimap without an HD picture: what an earlier map's left on the sprite layer is dropped, or it
+// would show wherever the new map has the same colour (the side panel's sprites outlast the map's).
+static void mini_forget(int x, int y)
+{
+	g_layerGen++;
+	for (int r = 0; r < 128; r++) {
+		int fy = y + r;
+		if (fy < 0 || fy >= GAME_H) continue;
+		const BYTE *row = g_back->bits + fy * g_back->pitch;
+		for (int c = 0; c < 128; c++) {
+			int fx = x + g_back->org + c;
+			if (fx < 0 || fx >= g_back->w || fx >= MAX_W) continue;
+			BYTE v = MINI_PIC[r * 128 + c];
+			if ((v < 10 || v > 13) && row[fx] != v) continue; // not the minimap's
+			g_sprValid[fy * MAX_W + fx] = 0;
+			g_sprDirty[fy] = 1;
+		}
+	}
 }
 
 static DWORD mix_rgb(DWORD a, DWORD b, int t) // t of 256 towards b
@@ -2594,7 +2641,8 @@ static mini_paint_t o_mini_paint;
 static void __cdecl h_mini_paint(unsigned player, int x, int y, int mode)
 {
 	o_mini_paint(player, x, y, mode);
-	if (!g_miniHD || !g_sprLayer || !g_back || !g_layer) return; // g_layer: g_tilePal is loaded
+	if (!g_sprLayer || !g_back || !g_layer) return; // g_layer: g_tilePal is loaded
+	if (!g_miniHD) { mini_forget(x, y); return; }
 	g_layerGen++;
 	// The map's own palette, not the screen's: coming back from another screen the screen is still
 	// faded to black when the minimap is drawn, and its colours would be baked in black.
@@ -6080,9 +6128,12 @@ static volatile LONG g_btMiss; // Timing=1: battlefield pixels whose HD art did 
 static struct {
 	DWORD *pic, *pic2; const BYTE *copy, *frame; int pitch, lw, lh, mapW;
 	const DWORD *btL; const BYTE *btS, *btV; BOOL btOn, big, menu, easu;
+	BYTE *skip;      // lw x lh: the pixels bt_double_job stamps with HD art (bt_skip_job), for fsr_easu_skip
 	int mx0, mx1, my1, lx, fy0;
 } g_bt;
 #define BT_IN_MENU(sx, sy) ((sx) >= g_bt.mx0 && (sx) < g_bt.mx1 && (sy) >= 48 && (sy) < g_bt.my1)
+// Does the HD art cover picture pixel (sx, sy), the frame's pixel f, which holds v?
+#define BT_STAMPED(f, v, sx, sy) (g_bt.btV[f] && (v) == g_bt.btS[f] && !BT_IN_MENU(sx, sy))
 static void bt_row(int sy)
 {
 	int lw = g_bt.lw, mapW = g_bt.mapW, pitch = g_bt.pitch;
@@ -6164,6 +6215,22 @@ static void bt_rows_job(int band, int me)
 	int y1 = min(g_bt.lh, (band + 1) * BT_BAND);
 	for (int sy = band * BT_BAND; sy < y1; sy++) bt_row(sy);
 }
+// Which pixels bt_double_job will stamp. FSR's 2x step on the CPU leaves them out: nearly the whole battlefield
+// is HD art, and upscaling what the art then covers took most of a zoomed-in picture's time (35-40 ms on 16
+// threads at 1080p) and kept the threads the game needs for its own drawing (bt_flush), which slowed the battle.
+static void bt_skip_job(int band, int me)
+{
+	(void)me;
+	int lw = g_bt.lw, mapW = g_bt.mapW, y1 = min(g_bt.lh, (band + 1) * BT_BAND);
+	for (int y = band * BT_BAND; y < y1; y++) {
+		BYTE *o = g_bt.skip + (size_t)y * lw;
+		memset(o, 0, lw);
+		if (!g_bt.btOn || y < 48) continue;
+		int fy = 24 + y - 48, f0 = fy * g_frameW + g_off + PANEL_X - mapW;
+		const BYTE *row = g_bt.copy + fy * g_bt.pitch + g_off + PANEL_X - mapW;
+		for (int sx = 0; sx < mapW; sx++) o[sx] = BT_STAMPED(f0 + sx, row[sx], sx, y);
+	}
+}
 static void bt_double_job(int band, int me)
 {
 	(void)me;
@@ -6192,7 +6259,7 @@ static void bt_double_job(int band, int me)
 			for (int sx = 0; sx < mapW; sx++) {
 				int f = f0 + sx;
 				if (g_bt.btV[f] && row[sx] != g_bt.btS[f]) miss++; // (Timing: HD art known but not matching the frame: shown 1x)
-				if (!g_bt.btV[f] || row[sx] != g_bt.btS[f] || BT_IN_MENU(sx, y)) continue;
+				if (!BT_STAMPED(f, row[sx], sx, y)) continue;
 				const DWORD *h = g_bt.btL + f * 4;
 				o0[2 * sx] = h[0]; o0[2 * sx + 1] = h[1];
 				o1[2 * sx] = h[2]; o1[2 * sx + 1] = h[3];
@@ -6648,7 +6715,16 @@ static BOOL present_battle(const PALETTEENTRY *pal, BOOL palSame)
 		// (the doubling stays bilinear even with Catmull-Rom: at 3392x1920 two Catmull-Rom passes
 		// took 25-44 ms a picture; the final stretch is Catmull-Rom). With FSR on the CPU: EASU,
 		// then the HD layer stamped.
-		g_bt.easu = g_upscaleCR == 2 && !gpu_drawing() && fsr_easu(curPic, lw, lh, lw, curPic2, 2 * lw, 2 * lh, 2 * lw);
+		g_bt.easu = FALSE;
+		if (g_upscaleCR == 2 && !gpu_drawing()) {
+			// (only with the published layers, which can't change while this picture is built: the pixels
+			// left out here are the very ones bt_double_job stamps)
+			static BYTE *skip;
+			if (g_btLayerS && !skip) skip = malloc((size_t)lw * lh);
+			g_bt.skip = g_btLayerS ? skip : NULL;
+			if (g_bt.skip) pool_run((lh + BT_BAND - 1) / BT_BAND, bt_skip_job);
+			g_bt.easu = fsr_easu_skip(curPic, lw, lh, lw, curPic2, 2 * lw, 2 * lh, 2 * lw, g_bt.skip);
+		}
 		InterlockedExchange(&g_btMiss, 0);
 		pool_run((lh + BT_BAND - 1) / BT_BAND, bt_double_job);
 		// A picture with most of the battlefield in the 1x art (the HD layer not matching this frame for a
