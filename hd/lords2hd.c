@@ -2471,9 +2471,12 @@ static void stamp_sprite(const BYTE *buf, int index, int x, int y)
 // into 0x569590; FUN_00410cbd copies it and repaints every pixel holding 10..13 (four placeholder
 // shades) in its county's colour (0x52aff0: county per pixel). In HD: the picture's 2x version, its
 // placeholder pixels recoloured by their shade from the colours the game just used for that county.
+// The game only reads map01.pl8 to map15.pl8, so a custom map takes one of those names: the 2x
+// picture is only used when its own 1x copy is the picture the game loaded (a player's custom map
+// had England's shading drawn through its counties).
 #define MINI_PIC ((const BYTE *)0x00569590)
 #define MINI_COUNTY ((const BYTE *)0x0052aff0)
-static DWORD *g_miniHD; // 256x256 BGRX, NULL when the map has no HD file
+static DWORD *g_miniHD; // 256x256 BGRX, NULL when the map has no HD file or is not the one it was made from
 
 typedef void (__cdecl *mini_load_t)(unsigned);
 static mini_load_t o_mini_load;
@@ -2492,13 +2495,36 @@ static void __cdecl h_mini_load(unsigned which)
 	if (!f) return;
 	int frame = (which & 3) * 5 + 1, count = 0, off = 0;
 	WORD wh[2];
+	static BYTE pic[128 * 128]; // the 1x picture the 2x one was made from
+	BOOL other = FALSE;
 	if (afread(&count, 4, 1, f) == 1 && frame < count && !afseek(f, 4 + 4 * frame, SEEK_SET) && afread(&off, 4, 1, f) == 1 && off &&
-		!afseek(f, off, SEEK_SET) && afread(wh, 2, 2, f) == 2 && wh[0] == 128 && wh[1] == 128 && !afseek(f, 128 * 128, SEEK_CUR)) {
+		!afseek(f, off, SEEK_SET) && afread(wh, 2, 2, f) == 2 && wh[0] == 128 && wh[1] == 128 && afread(pic, 1, sizeof pic, f) == sizeof pic &&
+		!(other = memcmp(pic, MINI_PIC, sizeof pic) != 0)) {
 		g_miniHD = malloc(256 * 256 * 4);
 		if (g_miniHD && afread(g_miniHD, 4, 256 * 256, f) != 256 * 256) { free(g_miniHD); g_miniHD = NULL; }
 	}
 	afclose(f);
-	logf_("minimap %s variant %u%s", base, which & 3, g_miniHD ? ": HD" : "");
+	logf_("minimap %s variant %u%s", base, which & 3, g_miniHD ? ": HD" : other ? ": another map's picture (a custom map), shown as the game draws it" : "");
+}
+
+// A minimap without an HD picture: what an earlier map's left on the sprite layer is dropped, or it
+// would show wherever the new map has the same colour (the side panel's sprites outlast the map's).
+static void mini_forget(int x, int y)
+{
+	g_layerGen++;
+	for (int r = 0; r < 128; r++) {
+		int fy = y + r;
+		if (fy < 0 || fy >= GAME_H) continue;
+		const BYTE *row = g_back->bits + fy * g_back->pitch;
+		for (int c = 0; c < 128; c++) {
+			int fx = x + g_back->org + c;
+			if (fx < 0 || fx >= g_back->w || fx >= MAX_W) continue;
+			BYTE v = MINI_PIC[r * 128 + c];
+			if ((v < 10 || v > 13) && row[fx] != v) continue; // not the minimap's
+			g_sprValid[fy * MAX_W + fx] = 0;
+			g_sprDirty[fy] = 1;
+		}
+	}
 }
 
 static DWORD mix_rgb(DWORD a, DWORD b, int t) // t of 256 towards b
@@ -2513,7 +2539,8 @@ static mini_paint_t o_mini_paint;
 static void __cdecl h_mini_paint(unsigned player, int x, int y, int mode)
 {
 	o_mini_paint(player, x, y, mode);
-	if (!g_miniHD || !g_sprLayer || !g_back || !g_layer) return; // g_layer: g_tilePal is loaded
+	if (!g_sprLayer || !g_back || !g_layer) return; // g_layer: g_tilePal is loaded
+	if (!g_miniHD) { mini_forget(x, y); return; }
 	g_layerGen++;
 	// The map's own palette, not the screen's: coming back from another screen the screen is still
 	// faded to black when the minimap is drawn, and its colours would be baked in black.
