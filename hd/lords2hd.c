@@ -6960,6 +6960,16 @@ static BOOL present(void)
 // 1-4 ms before the refresh missed it, left the refresh empty and blocked the next present 4-8 ms.
 #define SUBMIT_LEAD 5.0  // ms: a new frame that can't be handed over this early gets a repeat first
 #define REPEAT_LEAD 7    // ms before the refresh: no new frame by then, the last picture again
+// A new frame too late to be drawn before the coming refresh (untilRefresh ms away, a picture taking presentMs):
+// that refresh gets the last picture again first, and the new one goes to the next - only where a whole refresh
+// period fits the picture and its lead. On a fast display (100 Hz and up: 240 Hz is 4.2 ms) none does: every new
+// frame was "too late", the repeat put it off again at every refresh, and the screen showed a new picture only
+// every few seconds (menus far behind the game, videos dropping most frames). There the frame is drawn at once.
+static BOOL repeat_first(double untilRefresh, double period, double presentMs)
+{
+	double need = presentMs + SUBMIT_LEAD;
+	return untilRefresh > 0 && untilRefresh < need && period >= need;
+}
 // The wait for the next refresh after a picture: the display's vertical blank with the GPU path, the
 // compositor's next frame (DwmFlush) on the CPU path.
 static double g_lastVblank; // when the last refresh wait ended
@@ -7060,7 +7070,7 @@ static DWORD WINAPI presenter(void *unused)
 		// picture again first (it would otherwise get nothing), and the new one goes to the next.
 		if (repeatCap && dirty) {
 			double n1 = perf_now();
-			if (nextV - n1 < g_presentEma + SUBMIT_LEAD && nextV - n1 > 0 && g_perf.lastAny <= nextV - period) {
+			if (repeat_first(nextV - n1, period, g_presentEma) && g_perf.lastAny <= nextV - period) {
 				perf_begin();
 				if (gpu_repeat()) {
 					perf_repeat(); if (g_timing) pace_wake(2);

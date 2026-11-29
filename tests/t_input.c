@@ -59,6 +59,20 @@ TEST(frame_copies_get_new_numbers_without_timing)
 	g_timing = t;
 }
 
+/* A new frame too late for the coming refresh gets the last picture again first and goes to the next refresh, but
+ * only where a refresh is long enough to draw it in time. At 240 Hz (4.2 ms a refresh, ~5.6 ms a picture plus the
+ * 5 ms hand-off lead) every frame was "too late": each new picture was put off again and again, menus showed many
+ * seconds behind the game and videos dropped most of their frames. */
+TEST(repeat_first_only_when_a_refresh_fits_the_picture)
+{
+	CHECK(repeat_first(3.0, 1000.0 / 60, 5.6));     // 60 Hz, 3 ms left: too late for this refresh, in time for the next
+	CHECK(!repeat_first(12.0, 1000.0 / 60, 5.6));   // 60 Hz, 12 ms left: drawn for this refresh
+	CHECK(!repeat_first(-1.0, 1000.0 / 60, 5.6));   // the refresh has passed
+	CHECK(!repeat_first(3.0, 1000.0 / 240, 5.6));   // 240 Hz: no refresh is long enough, drawn at once
+	CHECK(!repeat_first(3.0, 1000.0 / 144, 5.6));   // 144 Hz (6.9 ms): neither
+	CHECK(!repeat_first(3.0, 1000.0 / 100, 5.6));   // 100 Hz (10 ms): neither
+}
+
 /* The half-drawn first picture of a zoomed battle is held only while entering the battle, and never long. */
 TEST(battle_half_drawn_hold_only_while_entering)
 {
