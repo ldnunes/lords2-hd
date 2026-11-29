@@ -297,7 +297,9 @@ TEST(controls_modern_hooks_go_in)   // Modern's hooks go in on the exe whatever 
 	char *log = t_install_with(0, "[Game]\r\nBattleControls=Modern\r\n", &on);
 	if (!log) return;
 	CHECK_EQ(t_count_lines(log, "not hooked"), 0);
-	CHECK_EQ(t_count_lines(log, "battle controls Modern (single player battles)"), 1);
+	// two lines: the player's choice beside the host's rule (install_game_fixes), and the hooks' own (install)
+	CHECK_EQ(t_count_lines(log, "battle controls Modern; when hosting a multiplayer game: each player's own\r\n"), 1);
+	CHECK_EQ(t_count_lines(log, "battle controls Modern (in multiplayer as the host's rules say)\r\n"), 1);
 	CHECK(g_bcSet && g_bcOk && g_bcMarksOk);
 	CHECK(o_bc_box != NULL && o_click_order != NULL && o_right_click != NULL && o_select != NULL);
 	CHECK(o_bc_draw != NULL && o_bc_bar != NULL);
@@ -310,7 +312,8 @@ TEST(controls_modern_hooks_go_in)   // Modern's hooks go in on the exe whatever 
 	t_unmap_game();
 	log = t_install(0, &on);   // the shipped ini: Classic, the hooks in all the same
 	if (!log) return;
-	CHECK_EQ(t_count_lines(log, "battle controls Classic"), 1);
+	CHECK_EQ(t_count_lines(log, "battle controls Classic; when hosting a multiplayer game: each player's own\r\n"), 1);
+	CHECK_EQ(t_count_lines(log, "battle controls Classic\r\n"), 1);   // (the whole line: no hook failed)
 	CHECK(!g_bcSet && g_bcOk && o_bc_box != NULL && o_click_order != NULL && o_right_click != NULL);
 	free(log);
 	t_unmap_game();

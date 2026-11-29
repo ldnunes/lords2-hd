@@ -245,20 +245,20 @@ TEST(battle_speed_keys_from_the_test_driver)
 	*(int *)0x0057c8fc = 0;
 }
 
-TEST(hooks_battle_speed_keys_setting)   // [Game] BattleSpeedKeys: off as shipped, on from the ini, with the step hook
+TEST(hooks_battle_speed_keys_setting)   // [Game] BattleSpeedKeys: on as shipped, with the step hook; off from the ini
 {
 	BOOL on;
 	char *log = t_install(0, &on);
 	if (!log) return;
-	CHECK_EQ(t_count_lines(log, "battle speed keys off"), 1);
-	CHECK(!g_bsKeys);
-	free(log);
-	t_unmap_game();
-	log = t_install_with(0, "[Game]\r\nBattleSpeedKeys=1\r\n", &on);
-	if (!log) return;
 	CHECK_EQ(t_count_lines(log, "battle speed keys on"), 1);
 	CHECK(g_bsKeys);
 	CHECK(o_logic_steps != NULL);
+	free(log);
+	t_unmap_game();
+	log = t_install_with(0, "[Game]\r\nBattleSpeedKeys=0\r\n", &on);
+	if (!log) return;
+	CHECK_EQ(t_count_lines(log, "battle speed keys off"), 1);
+	CHECK(!g_bsKeys);
 	free(log);
 	t_unmap_game();
 	g_bsKeys = FALSE;

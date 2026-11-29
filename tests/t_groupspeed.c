@@ -228,12 +228,20 @@ TEST(choke_wait_ends_with_an_enemy_near_a_new_order_or_when_the_rest_dont_come)
 	CHECK(!t_cw_centre(1));
 }
 
-TEST(hooks_group_speed_and_choke_waits)   // [Game] GroupSpeed and ChokeWait: off as shipped; on, decided at a battle's start
+TEST(hooks_group_speed_and_choke_waits)   // [Game] GroupSpeed and ChokeWait: on as shipped, decided at a battle's start
 {
 	BOOL on;
 	char *log = t_install(0, &on);
 	if (!log) return;
-	CHECK_EQ(t_count_lines(log, "group speed"), 0);   // off by default: the log as before
+	CHECK_EQ(t_count_lines(log, "group speed on, choke waits on"), 1);   // on by default
+	free(log);
+	CHECK(g_fixGroupSpeed); CHECK(g_fixChokeWait);
+	CHECK(o_mover != NULL);
+	battle_reset(); CHECK(g_gsOn); CHECK(g_cwOn);
+	t_unmap_game();
+	log = t_install_with(0, "[Game]\r\nGroupSpeed=0\r\nChokeWait=0\r\n", &on);
+	if (!log) return;
+	CHECK_EQ(t_count_lines(log, "group speed"), 0);   // both off: nothing about them
 	free(log);
 	CHECK(!g_fixGroupSpeed); CHECK(!g_fixChokeWait);
 	CHECK(o_mover != NULL);                   // (JitterFix's hook)
