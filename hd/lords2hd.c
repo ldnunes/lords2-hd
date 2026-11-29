@@ -2130,9 +2130,14 @@ static const char *season_name(void)
 	return s >= 1 && s <= 4 ? names[s - 1] : NULL;
 }
 
+// Goes up with every file (or frame) the game loads. A load can free an HD set or fill a new buffer of the
+// game's, and either can then be where an older one was: what is kept by address is only good until the next.
+static DWORD g_bindGen;
+
 // The game has put file `name` (or its frame `frame`, if >= 0) into `buffer`: that buffer's HD set.
 static void sprite_set_bind(const char *name, int frame, const void *buffer)
 {
+	g_bindGen++;
 	if (!g_hdTiles) return;
 	char key[40], base[32], file[48], path[MAX_PATH];
 	lstrcpynA(base, name, sizeof base);
@@ -10892,6 +10897,7 @@ static DWORD g_msTab[2][256][16];                // per sheet and frame: the til
 static BYTE g_msIdx[2][256][4];                  // the game's 2x2 minimap pixels for that frame
 static BYTE g_msHave[2][256];                    // 0 not looked at, 1 both known, 2 not usable
 static const BYTE *g_msData[2], *g_msSheet[2];   // the HD set and the game's sheet the tables are from
+static DWORD g_msBindGen;                        // and the last load then (g_bindGen)
 static BYTE g_msOn[MS_MAX];                      // the minimap pixels stamped
 static int g_msFx, g_msFy, g_msW, g_msH, g_msN;  // where they are (the frame's pixels), how many
 
@@ -10958,7 +10964,8 @@ static void ms_stamp(const BYTE *fb, int pitch, int ox, int oy, int bx, int by, 
 	int w = 2 * cw, h = 2 * ch, fx0 = bx + ox, fy0 = by + oy;
 	if (fx0 != g_msFx || fy0 != g_msFy || w != g_msW || h != g_msH) { ms_clear(); g_msFx = fx0; g_msFy = fy0; g_msW = w; g_msH = h; }
 	for (int k = 0; k < 2; k++)
-		if (set[k] != g_msData[k] || sheet[k] != g_msSheet[k]) { memset(g_msHave[k], 0, sizeof g_msHave[k]); g_msData[k] = set[k]; g_msSheet[k] = sheet[k]; }
+		if (g_msBindGen != g_bindGen || set[k] != g_msData[k] || sheet[k] != g_msSheet[k]) { memset(g_msHave[k], 0, sizeof g_msHave[k]); g_msData[k] = set[k]; g_msSheet[k] = sheet[k]; }
+	g_msBindGen = g_bindGen;
 	for (int r = 0; r < ch; r++) for (int c = 0; c < cw; c++) {
 		const BYTE *rec = cells + (size_t)(r * cw + c) * stride;
 		int kind = rec[2] & 0x1c, s = kind == 0 ? 0 : kind == 4 ? 1 : -1, f = rec[3];
