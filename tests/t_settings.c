@@ -113,10 +113,13 @@ TEST(settings_without_an_ini_are_the_documented_defaults)
 	read_settings();
 	CHECK_EQ(g_upscaleCR, 2);                   // AMD FSR 1 (was Catmull-Rom up to 1.5.1)
 	CHECK(g_gpuWanted);                         // the graphics card draws
+	CHECK(!g_monClockOn);                       // paced by DWM's refreshes
 	CHECK(g_wantWide); CHECK(g_battleZoom);     // widescreen, battle zoom-out
 	CHECK_EQ(g_frameLimit, 120);
 	CHECK_EQ(g_statsOn, 0);
 	CHECK(!g_miniPop);
+	CHECK(g_seasons && g_darkTown);             // the seasonal Town Center, its darker look
+	CHECK(g_blueShield);                        // the blue lord's battle shield is blue
 	CHECK_EQ(g_wheelZoom, 1);                   // the wheel zooms a battle's field, up to 2x
 	CHECK(g_countyZoom);                        // and the county map out
 	CHECK(g_hdScreens && g_hdTiles && g_hdVideos && g_hdText && g_shoreWaves);
@@ -142,7 +145,7 @@ TEST(f10_every_item_on_one_tab_with_a_label)
 	int seen[M_COUNT] = { 0 };
 	for (int t = 0; t < MENU_TABS; t++) {
 		int n = menu_tab_count(t);
-		CHECK(n >= 1 && n <= MENU_ROWS);
+		CHECK(n >= (t != TAB_CONTROLS) && n <= MENU_ROWS);   // (Controls: text only)
 		CHECK_EQ(kMenuTabItems[t][n], -1);      // ends the tab
 		for (int r = 0; r < n; r++) {
 			int it = kMenuTabItems[t][r];
@@ -162,6 +165,33 @@ TEST(f10_every_item_on_one_tab_with_a_label)
 		CHECK(src && strstr(src, want));         // and read at start-up under the same name
 		free(src);
 	}
+	static const char *const k18[] = {           // the 1.8.0 battle switches: read at start-up as t_ini18 reads them
+		"GetPrivateProfileIntA(\"Display\", \"ArmyBar\", 1,", "GetPrivateProfileIntA(\"Display\", \"StrengthGauge\", 1,",
+		"GetPrivateProfileIntA(\"Display\", \"BattleReport\", 1,", "GetPrivateProfileIntA(\"Game\", \"BattleSpeedKeys\", 1,",
+		"GetPrivateProfileStringA(\"Game\", \"BattleControls\", \"Classic\",", "GetPrivateProfileIntA(\"Game\", \"PathAStar\", 1,",
+		"GetPrivateProfileIntA(\"Game\", \"GroupSpeed\", 1,", "GetPrivateProfileIntA(\"Game\", \"ChokeWait\", 1,",
+		"GetPrivateProfileIntA(\"Game\", \"CatapultStop\", 1,", "GetPrivateProfileIntA(\"Game\", \"MopUpArchers\", 0," };
+	char *src = t_slurp("hd\\lords2hd.c");
+	for (int k = 0; k < (int)(sizeof k18 / sizeof *k18); k++) {
+		if (!src || !strstr(src, k18[k])) printf("    not read at start-up: %s\n", k18[k]);
+		CHECK(src && strstr(src, k18[k]));
+	}
+	free(src);
+}
+
+/* The 1.8.0 battle switches as start-up takes them from the ini when their hooks go in (the made-up game here has
+ * none of those hooks, so install_game_fixes turns A* routes and Mop-Up archers off): the same keys and defaults. */
+static void t_ini18(void)
+{
+	char s[32];
+	g_bsKeys = GetPrivateProfileIntA("Game", "BattleSpeedKeys", 1, g_iniPath) != 0;
+	GetPrivateProfileStringA("Game", "BattleControls", "Classic", s, sizeof s, g_iniPath);
+	g_bcSet = bc_ini_modern(s); g_battleControls = bc_parse(s);
+	g_fixAStar = GetPrivateProfileIntA("Game", "PathAStar", 1, g_iniPath) != 0;
+	g_fixGroupSpeed = GetPrivateProfileIntA("Game", "GroupSpeed", 1, g_iniPath) != 0;
+	g_fixChokeWait = GetPrivateProfileIntA("Game", "ChokeWait", 1, g_iniPath) != 0;
+	g_fixCatStop = GetPrivateProfileIntA("Game", "CatapultStop", 1, g_iniPath) != 0;
+	g_fixMopUpArchers = GetPrivateProfileIntA("Game", "MopUpArchers", 0, g_iniPath) != 0;
 }
 
 /* The settings as a player who just installed has them: the shipped ini, the panel opened. */
@@ -225,6 +255,7 @@ static void t_shipped_settings(void)
 	g_wantWideSet = g_wantWide; g_battleZoomSet = g_battleZoom;
 	*(int *)0x0053f24c = 1;                     // the game's own tutorial option: on, as it ships
 	g_unitSel = 1;                              // the unit rows show archers, as at start-up
+	t_ini18();
 }
 /* The panel's value of an item, as an int. */
 static int t_panel(int i)
@@ -239,7 +270,11 @@ static int t_panel(int i)
 	case M_LETTERS: return g_letters;     case M_RESOUND: return g_resounded;   case M_RENDERER: return g_gpuWantedSet;
 	case M_FPS: return g_statsOn;         case M_MINIPOP: return g_miniPop;     case M_ARROWS: return g_arrowsOn;
 	case M_WHEEL: return g_wheelZoom;     case M_AI: return g_aiLevelSet;       case M_COUNTY: return g_countyZoom;
-	case M_SEASONS: return g_seasons;
+	case M_SEASONS: return g_seasons;     case M_DARKTOWN: return g_darkTown;
+	case M_ABAR: return g_abBar;          case M_AGAUGE: return g_abGauge;      case M_AREPORT: return g_abReport;
+	case M_BSKEYS: return g_bsKeys;       case M_BCTRL: return g_bcSet;         case M_ASTAR: return g_fixAStar;
+	case M_GSPEED: return g_fixGroupSpeed; case M_CHOKE: return g_fixChokeWait; case M_CATSTOP: return g_fixCatStop;
+	case M_MUARCH: return g_fixMopUpArchers;
 	case M_JEN: return g_jenMods;         case M_JEN_RATION: return g_fixRation; case M_JEN_MPMSG: return g_mpMsgFix;
 	case M_JEN_FIELDS: return g_jenFieldLoss; case M_JEN_PILLAGE: return g_jenPillage;
 	case M_JEN_DOOR_IN: return g_jenDoorIn; case M_JEN_DOOR_OUT: return g_jenDoorOut;
@@ -256,6 +291,7 @@ static int t_read_back(int i)
 	read_settings();
 	t_fix_sites();
 	install_game_fixes();
+	t_ini18();
 	switch (i) {
 	case M_SCREENS: return g_hdScreens; case M_TILES: return g_hdTiles; case M_WIDE: return g_wantWide;
 	case M_ZOOM: return g_battleZoom;   case M_RENDERER: return g_gpuWanted;
@@ -316,7 +352,7 @@ TEST(f10_readme_table_matches_the_panel)
 		int t;
 		for (t = 0; t < MENU_TABS && strcmp(cell[0], kMenuTab[t]); t++) {}
 		if (t == MENU_TABS) continue;            // the header, or another table
-		if (t != tab) { CHECK_EQ(t, tab + 1); CHECK_EQ(row, menu_tab_count(tab)); tab = t; row = 0; }
+		if (t != tab) { CHECK_EQ(t, tab + 1 + (tab + 1 == TAB_CONTROLS)); CHECK_EQ(row, menu_tab_count(tab)); tab = t; row = 0; }   // (Controls has no rows)
 		REQUIRE(row < menu_tab_count(t));
 		int it = kMenuTabItems[t][row++];
 		rows++;
@@ -347,15 +383,199 @@ TEST(f10_readme_table_matches_the_panel)
 	free(md);
 }
 
+
+TEST(settings_blue_shield)
+{
+	// [Display] BlueShield: the blue lord's battle shield, recoloured in memory as misc_bat.pl8 is read
+	t_shipped_settings();
+	CHECK(g_blueShield);                        // on as shipped
+	BYTE px[SHIELD_W * SHIELD_H];
+	memset(px, 0x33, sizeof px);                // a grey field's
+	shield_recolour(px);
+	int n = 0;
+	for (int i = 0; i < (int)sizeof px; i++) {
+		BOOL in = shield_field(i % SHIELD_W, i / SHIELD_W);
+		CHECK_EQ(px[i], in ? 123 : 0x33);       // only the fields: the bars and the stone as they were
+		n += in;
+	}
+	CHECK(n > 0 && n < (int)sizeof px);
+	static const BYTE keep[] = { 0x23, 0x29, 0x2e, 0x3c, 0x3f, 0x5d, 0x8e, 0xba };   // white, shine, black, the lions, the stone
+	for (int k = 0; k < (int)sizeof keep; k++) {
+		memset(px, keep[k], sizeof px);
+		shield_recolour(px);
+		for (int i = 0; i < (int)sizeof px; i++) if (px[i] != keep[k]) { CHECK_EQ(px[i], keep[k]); break; }
+	}
+	// other art, other files, a cut one, a part of one: left as they are
+	int size = 8 + 12 * 16 + SHIELD_W * SHIELD_H, rec = 8 + SHIELD_FRAME * 16;
+	BYTE *f = calloc(1, size), *was = malloc(size);
+	REQUIRE(f && was);
+	*(WORD *)(f + 2) = 12; *(WORD *)(f + rec) = SHIELD_W; *(WORD *)(f + rec + 2) = SHIELD_H; *(DWORD *)(f + rec + 4) = 8 + 12 * 16;
+	memset(f + 8 + 12 * 16, 0x33, SHIELD_W * SHIELD_H);
+	memcpy(was, f, size);
+	CHECK(!shield_loaded("misc_bat.PL8", f, size, 0));       // (its checksum isn't the original's)
+	CHECK(!shield_loaded("misc_bat.PL8", f, size - 1, 0));
+	CHECK(!shield_loaded("misc_bat.PL8", f, 100, 0));
+	CHECK(!shield_loaded("misc_bat.PL8", f, 0, 0));
+	*(DWORD *)(f + rec + 4) = 0xfffffff0u;                   // an offset past its end
+	CHECK(!shield_loaded("misc_bat.PL8", f, size, 0));
+	*(DWORD *)(f + rec + 4) = 8 + 12 * 16;
+	CHECK(!memcmp(f, was, size));
+	free(f); free(was);
+	// the real file, where the tests have the game (run.ps1 -GameExe)
+	char path[MAX_PATH] = { 0 };
+	GetEnvironmentVariableA("L2HD_GAME_EXE", path, sizeof path - 16);
+	char *e = strrchr(path, '\\');
+	FILE *g = NULL;
+	if (e) { lstrcpyA(e + 1, "misc_bat.pl8"); g = fopen(path, "rb"); }
+	if (g) {
+		fseek(g, 0, SEEK_END); long len = ftell(g); fseek(g, 0, SEEK_SET);
+		BYTE *d = malloc(len), *o = malloc(len);
+		REQUIRE(d && o && fread(d, 1, len, g) == (size_t)len);
+		memcpy(o, d, len);
+		g_blueShield = FALSE;                   // off: the original
+		CHECK(!shield_loaded("misc_bat.PL8", d, len, 0)); CHECK(!memcmp(d, o, len));
+		g_blueShield = TRUE;
+		CHECK(!shield_loaded("misc_cty.PL8", d, len, 0));      // another file
+		CHECK(!shield_loaded("misc_bat.PL8", d, len, 16));     // a part of it
+		CHECK(!memcmp(d, o, len));
+		CHECK(shield_loaded("D:\\Game\\misc_bat.PL8", d, len, 0));
+		long at = *(DWORD *)(o + rec + 4), changed = 0, outside = 0;
+		for (long i = 0; i < len; i++)
+			if (d[i] != o[i]) { if (i < at || i >= at + SHIELD_W * SHIELD_H) outside++; else changed++; }
+		CHECK_EQ(outside, 0);                   // nothing but that picture
+		CHECK_EQ(changed, 475);
+		CHECK(!shield_loaded("misc_bat.PL8", d, len, 0));      // blue already: once is enough
+		free(d); free(o);
+		fclose(g);
+	}
+	else printf("    (no game folder: not tried on the real file)\n");
+	WritePrivateProfileStringA("Display", "BlueShield", "0", g_iniPath);
+	read_settings();
+	CHECK(!g_blueShield);
+	t_shipped_settings();
+	CHECK(g_blueShield);
+}
+
+TEST(f9_battle_panel_has_the_battle_tabs)
+{
+	t_shipped_settings();
+	Surface *back = g_back; g_back = NULL;      // (the panel isn't drawn: no game to draw it)
+	g_menuOpen = FALSE; g_menuMods = g_menuBattle = FALSE; g_menuTab = 0;
+	g_tabOf[PANEL_HD] = 0; g_tabOf[PANEL_BATTLE] = TAB_BATTLES;
+	CHECK(menu_key(VK_F9));                     // F9: the battle settings, their own tabs only
+	CHECK(g_menuOpen && g_menuBattle && !g_menuMods); CHECK_EQ(g_menuTab, TAB_BATTLES);
+	for (int k = 0; k < MENU_TABS; k++) CHECK_EQ(menu_tab_shown(k), k >= TAB_BATTLES && k <= TAB_MOVEMENT);
+	CHECK(!strcmp(menu_title(), "Battle  settings"));   // (two spaces: the title lettering's space is narrow)
+	menu_set_tab(g_menuTab + 1); CHECK_EQ(g_menuTab, TAB_BSCREEN);
+	menu_set_tab(g_menuTab + 1); CHECK_EQ(g_menuTab, TAB_MOVEMENT);
+	menu_set_tab(g_menuTab + 1); CHECK_EQ(g_menuTab, TAB_BATTLES);   // Tab wraps within the panel
+	menu_set_tab(g_menuTab - 1); CHECK_EQ(g_menuTab, TAB_MOVEMENT);
+	CHECK(menu_key(VK_F10));                    // F10 from it: the HD settings
+	CHECK(g_menuOpen && !g_menuBattle); CHECK_EQ(g_menuTab, 0);
+	for (int k = 0; k < MENU_TABS; k++) CHECK_EQ(menu_tab_shown(k), k < TAB_BATTLES);
+	CHECK(menu_key(VK_F9)); CHECK(g_menuBattle); CHECK_EQ(g_menuTab, TAB_MOVEMENT);   // back where it was left
+	CHECK(menu_key(VK_F9)); CHECK(!g_menuOpen);                                     // its own key closes it
+	CHECK(menu_key(VK_F10)); CHECK(!g_menuBattle);
+	SetRect(&g_menuBattleLinkW, 100, 100, 300, 120); g_msDrawn = 0;   // the HD panel's line to it
+	SetRectEmpty(&g_menuLinkW); SetRectEmpty(&g_menuResetW);
+	menu_click(150, 110, 0, 0);
+	CHECK(g_menuOpen && g_menuBattle); CHECK_EQ(g_menuTab, TAB_MOVEMENT);
+	CHECK(menu_key(VK_ESCAPE)); CHECK(!g_menuOpen);
+	SetRectEmpty(&g_menuBattleLinkW);
+	g_menuOpen = FALSE; g_menuMods = g_menuBattle = FALSE; g_menuTab = 0; g_back = back;
+	g_tabOf[PANEL_HD] = 0; g_tabOf[PANEL_BATTLE] = TAB_BATTLES;
+	t_shipped_settings();
+}
+TEST(f9_controls_tab_only_with_modern)
+{
+	t_shipped_settings();
+	Surface *back = g_back; g_back = NULL;      // (the panel isn't drawn: no game to draw it)
+	BOOL set = g_bcSet, ok = g_bcOk, modern = g_bcModern, in = g_bcInBattle;
+	int state = *(int *)0x0057c8fc, mp = *(int *)0x00553030;
+	g_bcOk = TRUE; g_bcSet = g_bcModern = g_bcInBattle = FALSE;
+	*(int *)0x0057c8fc = 0; *(int *)0x00553030 = 0;
+	g_menuOpen = FALSE; g_menuMods = g_menuBattle = FALSE; g_menuTab = 0;
+	g_tabOf[PANEL_HD] = 0; g_tabOf[PANEL_BATTLE] = TAB_BATTLES;
+	CHECK(!menu_tab_shown(TAB_CONTROLS));       // not on the HD panel
+	CHECK(menu_key(VK_F9));
+	CHECK(!menu_tab_shown(TAB_CONTROLS));       // Classic: no tab
+	g_bcSet = TRUE;                             // Modern chosen: there at once
+	for (int k = 0; k < MENU_TABS; k++) CHECK_EQ(menu_tab_shown(k), k >= TAB_BATTLES && k <= TAB_CONTROLS);
+	menu_set_tab(TAB_MOVEMENT);
+	menu_set_tab(g_menuTab + 1); CHECK_EQ(g_menuTab, TAB_CONTROLS);
+	menu_set_tab(g_menuTab + 1); CHECK_EQ(g_menuTab, TAB_BATTLES);   // Tab goes through it
+	menu_set_tab(g_menuTab - 1); CHECK_EQ(g_menuTab, TAB_CONTROLS);
+	CHECK_EQ(menu_tab_count(TAB_CONTROLS), 0);  // no rows: these keys turn its pages and change nothing
+	char *before = NULL, *after = NULL;
+	FILE *f = fopen(g_iniPath, "rb");
+	REQUIRE(f);
+	before = calloc(1, 65536); after = calloc(1, 65536);
+	REQUIRE(before && after);
+	fread(before, 1, 65535, f); fclose(f);
+	static const int keys[] = { VK_UP, VK_DOWN, VK_LEFT, VK_RIGHT, VK_RETURN, VK_SPACE };
+	static const int turn[] = { -1, 1, -1, 1, 1, 1 };
+	int page = g_helpPage = 0;
+	for (int i = 0; i < 6; i++) {
+		CHECK(menu_key(keys[i])); CHECK_EQ(g_menuSel, 0); CHECK_EQ(g_menuTab, TAB_CONTROLS);
+		page = (page + turn[i] + HELP_PAGES) % HELP_PAGES;
+		CHECK_EQ(g_helpPage, page);
+	}
+	g_helpPage = 0;
+	CHECK(menu_key(VK_PRIOR)); CHECK_EQ(g_helpPage, HELP_PAGES - 1);   // round from the first to the last, and back
+	CHECK(menu_key(VK_NEXT)); CHECK_EQ(g_helpPage, 0);
+	menu_wheel(-WHEEL_DELTA); CHECK_EQ(g_helpPage, 1);        // the wheel: down is the next page
+	menu_wheel(WHEEL_DELTA); CHECK_EQ(g_helpPage, 0);
+	menu_wheel(-WHEEL_DELTA / 2); CHECK_EQ(g_helpPage, 0);    // a fine wheel: a page a whole notch
+	menu_wheel(-WHEEL_DELTA / 2); CHECK_EQ(g_helpPage, 1);
+	menu_wheel(-WHEEL_DELTA / 2); menu_wheel(WHEEL_DELTA); CHECK_EQ(g_helpPage, 0);   // turned back
+	g_msDrawn = 0;                              // Previous and Next clicked (the plain panel's)
+	RECT box = g_menuBoxW, b0 = g_helpBtnW[0], b1 = g_helpBtnW[1];
+	SetRect(&g_menuBoxW, 0, 0, 500, 500); SetRect(&g_helpBtnW[0], 10, 400, 90, 420); SetRect(&g_helpBtnW[1], 400, 400, 490, 420);
+	menu_click(450, 410, 0, 0); CHECK_EQ(g_helpPage, 1);
+	menu_click(50, 410, 0, 0); CHECK_EQ(g_helpPage, 0);
+	menu_click(250, 410, 0, 0); CHECK_EQ(g_helpPage, 0); CHECK(g_menuOpen);   // (between them: nothing)
+	menu_set_tab(TAB_BATTLES); menu_wheel(-WHEEL_DELTA); CHECK_EQ(g_helpPage, 0);   // the other tabs have no pages
+	menu_set_tab(TAB_CONTROLS);
+	g_menuBoxW = box; g_helpBtnW[0] = b0; g_helpBtnW[1] = b1;
+	f = fopen(g_iniPath, "rb");
+	REQUIRE(f);
+	fread(after, 1, 65535, f); fclose(f);
+	CHECK(before[0] && !strcmp(before, after));
+	free(before); free(after);
+	g_bcSet = FALSE;                            // Classic again while it is open: hidden, the panel on Movement
+	CHECK(!menu_tab_shown(g_menuTab));
+	menu_set_tab(0); CHECK_EQ(g_menuTab, TAB_MOVEMENT);   // (as the panel does when drawn)
+	*(int *)0x0057c8fc = 2; g_bcInBattle = TRUE;   // in a battle
+	g_bcModern = TRUE; CHECK(menu_tab_shown(TAB_CONTROLS));    // one on Modern, Classic chosen for the next
+	*(int *)0x00553030 = 1; CHECK(menu_tab_shown(TAB_CONTROLS));   // multiplayer, the host locked Modern
+	g_bcModern = FALSE; g_bcSet = TRUE;
+	CHECK(!menu_tab_shown(TAB_CONTROLS));       // multiplayer on Classic: the host locked it
+	*(int *)0x00553030 = 0; CHECK(menu_tab_shown(TAB_CONTROLS));   // single player: chosen for the next battle
+	g_bcOk = FALSE; CHECK(!menu_tab_shown(TAB_CONTROLS));      // Modern's hooks failed at start-up
+	for (int p = 0; p < HELP_PAGES; p++) {      // every page: a heading and lines without a gap
+		CHECK(kHelp[p].head && kHelp[p].head[0]);
+		CHECK(help_rows(p) > 0 && kHelp[p].row[0][0][0]);
+		for (int i = 0; i < HELP_ROWS; i++) {
+			CHECK_EQ(kHelp[p].row[i][0] != NULL, i < help_rows(p));
+			if (i < help_rows(p)) CHECK(kHelp[p].row[i][1][0] != 0);
+		}
+	}
+	g_helpPage = 0;
+	g_bcSet = set; g_bcOk = ok; g_bcModern = modern; g_bcInBattle = in;
+	*(int *)0x0057c8fc = state; *(int *)0x00553030 = mp;
+	g_menuOpen = FALSE; g_menuMods = g_menuBattle = FALSE; g_menuTab = 0; g_back = back;
+	g_tabOf[PANEL_HD] = 0; g_tabOf[PANEL_BATTLE] = TAB_BATTLES;
+	t_shipped_settings();
+}
 TEST(f11_jen_panel_only_with_its_switch)
 {
 	t_shipped_settings();
 	Surface *back = g_back; g_back = NULL;      // (the panel isn't drawn: no game to draw it)
-	g_menuOpen = FALSE; g_menuMods = FALSE; g_menuTab = 0;
+	g_menuOpen = FALSE; g_menuMods = g_menuBattle = FALSE; g_menuTab = 0;
 	CHECK(g_jenMods);                           // on as shipped: the message fix in
 	CHECK_EQ(*(BYTE *)0x00472f20, 0x75);
 	CHECK(g_rationHooked);
-	for (int k = 0; k < MENU_TABS; k++) CHECK_EQ(menu_tab_shown(k), k < MODS_TAB0);   // F10: the patch's 4 tabs
+	for (int k = 0; k < MENU_TABS; k++) CHECK_EQ(menu_tab_shown(k), k < TAB_BATTLES);   // F10: the patch's 3 tabs (the battle ones: F9)
 	CHECK(menu_key(VK_F11));                    // F11: the Jen With a B's Mods panel, its own tabs only
 	CHECK(g_menuOpen && g_menuMods);
 	CHECK_EQ(g_menuTab, TAB_GAME);              // Jen's groups: Game, Economy, Building and Unit Mods, then the fixes
@@ -392,7 +612,7 @@ TEST(f11_jen_panel_only_with_its_switch)
 	CHECK_EQ(*(BYTE *)0x00472f20, 0x0F); CHECK_EQ(*(DWORD *)0x00472f22, 0x17);
 	menu_change(M_JEN_MPMSG);
 	CHECK_EQ(*(BYTE *)0x00472f20, 0x75);
-	g_menuOpen = FALSE; g_menuMods = FALSE; g_menuTab = 0; g_back = back;
+	g_menuOpen = FALSE; g_menuMods = g_menuBattle = FALSE; g_menuTab = 0; g_back = back;
 	t_shipped_settings();
 }
 TEST(jen_castle_mods_go_in_and_out)
@@ -707,7 +927,23 @@ TEST(f10_restart_marks)
 {
 	t_shipped_settings();
 	char v[96]; BOOL rs;
+	// (the 1.8.0 battle switches' hooks, as an install puts them in: stand-ins, never called here)
+	void *was[4] = { (void *)o_route_search, (void *)o_mover, (void *)o_mopup, (void *)o_logic_steps };
+	BOOL bcOk = g_bcOk;
+	o_route_search = (route_search_t)1; o_mover = (mover_t)1; o_mopup = (mopup_t)1; o_logic_steps = (logic_steps_t)1; g_bcOk = TRUE;
 	for (int i = 0; i < M_COUNT; i++) { menu_value(i, v, sizeof v, &rs); CHECK(v[0]); CHECK(!rs); }   // nothing pending after an install
+	menu_change(M_MUARCH); menu_value(M_MUARCH, v, sizeof v, &rs); CHECK(!strcmp(v, "On")); CHECK(!rs);
+	o_mopup = NULL;                             // Mop-Up archers was off at start-up: its hook isn't in
+	menu_value(M_MUARCH, v, sizeof v, &rs); CHECK(rs);
+	menu_change(M_MUARCH); menu_value(M_MUARCH, v, sizeof v, &rs); CHECK(!rs);   // off again: nothing to wait for
+	o_route_search = NULL; menu_value(M_ASTAR, v, sizeof v, &rs); CHECK(rs);
+	o_mover = NULL; menu_value(M_CATSTOP, v, sizeof v, &rs); CHECK(rs);
+	g_bcOk = FALSE; menu_change(M_BCTRL); menu_value(M_BCTRL, v, sizeof v, &rs); CHECK(!strcmp(v, "Modern")); CHECK(rs);
+	CHECK_EQ(g_battleControls, BC_MODERN);      // (the scheme it asks for in multiplayer too)
+	menu_change(M_BCTRL); CHECK(!g_bcSet); CHECK_EQ(g_battleControls, BC_CLASSIC);
+	o_route_search = (route_search_t)was[0]; o_mover = (mover_t)was[1]; o_mopup = (mopup_t)was[2]; o_logic_steps = (logic_steps_t)was[3];
+	g_bcOk = bcOk;
+	t_shipped_settings();
 	menu_change(M_WIDE); menu_value(M_WIDE, v, sizeof v, &rs); CHECK(rs);       // widescreen: after a restart
 	menu_change(M_WIDE); menu_value(M_WIDE, v, sizeof v, &rs); CHECK(!rs);
 	menu_change(M_RENDERER); menu_value(M_RENDERER, v, sizeof v, &rs); CHECK(rs);

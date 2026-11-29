@@ -1,6 +1,7 @@
 # Builds the release: dist\Lords2-HD-<version>-setup.exe (Inno Setup) and the same files as a zip,
 # dist\Lords2-HD-<version>.zip, to be unzipped into the game's folder. Both hold the DLL (built fresh),
-# the default ini, the HD art packed into lords2hd.pak, the readme for players, the license and notice.
+# the HD art packed into lords2hd.pak, the readme for players, the license and notice. Only the installer
+# has the default ini: in the zip it would replace a player's settings (the game writes one if there is none).
 #   .\tools\make_release.ps1 -Version 0.9.0 -GameExe <a test copy's Lords2.exe>
 #       [-Pak <an existing lords2hd.pak to ship instead of packing the art again>]
 #       [-Integration <a copy of the game> -RefDll <the last release's ddraw.dll>]   (the slow checks too, ~30 min)
@@ -32,7 +33,6 @@ Copy-Item "$root\multiplayer\dplayx\dplayx.dll" $stage
 Copy-Item "$root\multiplayer\CREDITS.md" "$stage\lords2hd\MULTIPLAYER-CREDITS.md"
 $ini = Get-Content "$root\hd\lords2hd.ini" -Raw
 if ($ini -notmatch '(?m)^Wide=1') { throw "the ini template must ship Wide=1" }
-Set-Content "$stage\lords2hd.ini" $ini -Encoding ascii -NoNewline
 Copy-Item "$root\LICENSE.md", "$root\NOTICE.md" "$stage\lords2hd"
 Copy-Item "$root\hd\INSTALL.txt" "$stage\lords2hd\README.txt"
 # the art: one pack, read by the DLL (tools\make_pak.ps1)
@@ -45,8 +45,12 @@ to WAV and the game plays them instead of its own tracks. Delete the files to go
 '@ -Encoding ascii
 Remove-Item $zip -ErrorAction SilentlyContinue
 [IO.Compression.ZipFile]::CreateFromDirectory($stage, $zip, [IO.Compression.CompressionLevel]::Optimal, $false)
+$z = [IO.Compression.ZipFile]::OpenRead($zip)
+try { $names = $z.Entries | ForEach-Object { $_.FullName } } finally { $z.Dispose() }
+if ($names -match '(^|[\\/])lords2hd\.ini$') { throw "the zip has a lords2hd.ini: unzipping it would replace players' settings" }
 "{0} ({1:N0} MB)" -f $zip, ((Get-Item $zip).Length / 1MB)
-# the installer (Inno Setup 6), from the same staged files
+# the installer (Inno Setup 6), from the same staged files and the default ini
+Set-Content "$stage\lords2hd.ini" $ini -Encoding ascii -NoNewline
 $iscc = @("${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe", "$env:ProgramFiles\Inno Setup 6\ISCC.exe", (Join-Path (& "$PSScriptRoot\tools_dir.ps1") "InnoSetup\ISCC.exe")) | Where-Object { Test-Path $_ } | Select-Object -First 1
 if (-not $iscc) { "Inno Setup 6 not found: no installer made"; return }
 & $iscc /Q "/DAppVer=$Version" "$PSScriptRoot\lords2hd.iss"

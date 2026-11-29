@@ -1,6 +1,35 @@
 /* t_input.c - 1.5.1 and 1.5.2 fixes: the scroll keys, the zoomed battle's frame numbers and start-up hold, and the
  * windows moved to the middle of the wide map (the Town Center). Our own code. Included by tests.c. */
 
+/* The test driver's typed characters (remote 28) and held Shift/Ctrl (remote 29): the game sees WM_CHAR and the
+ * modifier's key-down and key-up, and mod_down() sees them held. */
+static UINT t_recMsg[8]; static WPARAM t_recWp[8]; static int t_recN;
+static LRESULT CALLBACK t_record_proc(HWND h, UINT m, WPARAM w, LPARAM l)
+{
+	(void)h; (void)l;
+	if (t_recN < 8) { t_recMsg[t_recN] = m; t_recWp[t_recN] = w; t_recN++; }
+	return 0;
+}
+TEST(remote_driver_types_characters_and_holds_modifiers)
+{
+	WNDPROC proc = g_gameProc; BOOL remote = g_remote;
+	g_gameProc = t_record_proc; g_remote = TRUE; g_remoteMods = 0; t_recN = 0;
+	remote_message(NULL, WM_REMOTE + 28, 'v', 0);
+	CHECK_EQ(t_recN, 1); CHECK_EQ(t_recMsg[0], WM_CHAR); CHECK_EQ(t_recWp[0], 'v');
+	t_recN = 0;
+	remote_message(NULL, WM_REMOTE + 29, RMOD_CTRL, 0);          // Ctrl down
+	CHECK_EQ(t_recN, 1); CHECK_EQ(t_recMsg[0], WM_KEYDOWN); CHECK_EQ(t_recWp[0], VK_CONTROL);
+	CHECK(mod_down(VK_CONTROL)); CHECK(!mod_down(VK_SHIFT) || GetKeyState(VK_SHIFT) < 0);
+	t_recN = 0;
+	remote_message(NULL, WM_REMOTE + 29, RMOD_CTRL | RMOD_SHIFT, 0);   // Shift too: only Shift's key-down is new
+	CHECK_EQ(t_recN, 1); CHECK_EQ(t_recWp[0], VK_SHIFT);
+	t_recN = 0;
+	remote_message(NULL, WM_REMOTE + 29, 0, 0);                   // let go of both
+	CHECK_EQ(t_recN, 2); CHECK_EQ(t_recMsg[0], WM_KEYUP); CHECK_EQ(t_recMsg[1], WM_KEYUP);
+	CHECK_EQ(g_remoteMods, 0);
+	g_gameProc = proc; g_remote = remote;
+}
+
 /* WASD and the arrow keys, each on its own switch; only the letters are kept from the game as typed characters. */
 TEST(scroll_keys_letters_and_arrows)
 {
@@ -57,6 +86,198 @@ TEST(frame_copies_get_new_numbers_without_timing)
 	a = pace_copy_seq(); b = pace_copy_seq();
 	CHECK_EQ(a, b);
 	g_timing = t;
+}
+
+/* A new frame too late for the coming refresh lets the last picture have it, once. Up to 1.7.0 the test after that
+ * refresh was the same one, so above 60 Hz the last picture could come again and again. */
+TEST(late_frame_gets_one_repeat_at_most)
+{
+	const double hz[] = { 60, 74, 75, 120, 144, 165, 240 };
+	for (int i = 0; i < 7; i++) {
+		double period = 1000.0 / hz[i];
+		for (double take = 0.5; take <= 10.0; take += 0.25) {   // (g_presentEma stays within 10 ms)
+			// it has waited for one refresh: drawn now, however little time is left
+			for (double left = 0.1; left < period; left += 0.1) CHECK(!repeat_first(left, period, take, TRUE));
+			// back from a refresh (up to REFRESH_WAKE late): drawn at once, as there won't be more time than now
+			for (double late = 0; late <= REFRESH_WAKE; late += 0.25) CHECK(!repeat_first(period - late, period, take, FALSE));
+		}
+	}
+}
+
+/* At 60 Hz, what the pacing was made for, the first decision is the one it always was. */
+TEST(late_frame_repeat_unchanged_at_60_hz)
+{
+	double period = 1000.0 / 60;
+	for (double take = 0.5; take <= 10.0; take += 0.25)
+		for (double left = -1; left < period; left += 0.1)
+			CHECK_EQ(repeat_first(left, period, take, FALSE), left < take + SUBMIT_LEAD && left > 0);
+	CHECK(repeat_first(8, period, 6, FALSE));    // 8 ms left for a 6 ms picture and the hand-off: the last one again
+	CHECK(!repeat_first(12, period, 6, FALSE));  // time enough
+	CHECK(!repeat_first(13.4, 1000.0 / 74, 8.6, FALSE));   // (74 Hz, just after a refresh)
+	CHECK(!repeat_first(5, 1000.0 / 144, 6, FALSE));       // 144 Hz: a refresh is never long enough
+}
+
+/* The monitor's own clock (MonitorClock=1), fed with made-up waits for a display whose refreshes are known. */
+static struct { double t, hz; unsigned seed; } t_vb;   // the display: one of its refreshes, its rate
+static double t_rnd(void) { t_vb.seed = t_vb.seed * 1103515245u + 12345u; return (t_vb.seed >> 16 & 0x7fff) / 32768.0; }
+/* n waits, one a refresh; each returns up to early ms before it or jitter ms after it, one in lateEvery 3 ms late. How
+ * many of them said the waits don't fit. */
+static int t_waits(vclock *c, int n, double early, double jitter, int lateEvery)
+{
+	int bad = 0;
+	for (int i = 0; i < n; i++) {
+		double from = t_vb.t + 2;
+		t_vb.t += 1000.0 / t_vb.hz;
+		double to = t_vb.t - early + t_rnd() * (early + jitter);
+		if (lateEvery && i % lateEvery == lateEvery - 1) to += 3;
+		bad += vclock_wake(c, from, to);
+	}
+	return bad;
+}
+/* How far the clock's next refresh is from the display's, in ms (positive: the clock's comes later). */
+static double t_clock_off(const vclock *c)
+{
+	double p = 1000.0 / t_vb.hz;
+	return next_refresh(t_vb.t + p / 2, c->at, c->period) - (t_vb.t + p);
+}
+static void t_display(double hz) { t_vb.t = 5000; t_vb.hz = hz; t_vb.seed = 7; }
+
+TEST(monitor_clock_follows_its_display)
+{
+	const double hz[] = { 50, 59.94, 60, 74, 75, 120, 144, 165, 240 };
+	for (int i = 0; i < 9; i++) {
+		vclock c;
+		t_display(hz[i]);
+		vclock_start(&c, 1000.0 / hz[i]);
+		CHECK(!vclock_usable(&c, t_vb.t));                        // not before its waits were seen to fit
+		CHECK_EQ(t_waits(&c, 20, 0.04, 0.1, 0), 0);
+		CHECK(!vclock_usable(&c, t_vb.t));
+		CHECK_EQ(t_waits(&c, 60, 0.04, 0.1, 0), 0);
+		CHECK(vclock_usable(&c, t_vb.t));
+		for (int k = 0; k < 500; k++) {
+			t_waits(&c, 1, 0.04, 0.1, 0);
+			CHECK(c.ok);
+			CHECK(fabs(t_clock_off(&c)) < 0.15);
+		}
+	}
+}
+
+TEST(monitor_clock_not_moved_by_late_waits)
+{
+	// one wait in 8 returns 3 ms late: still used, and the refreshes aren't expected later
+	const double hz[] = { 60, 74, 144 };
+	for (int i = 0; i < 3; i++) {
+		vclock c;
+		t_display(hz[i]);
+		vclock_start(&c, 1000.0 / hz[i]);
+		t_waits(&c, 100, 0.04, 0.1, 8);
+		for (int k = 0; k < 100; k++) {
+			CHECK_EQ(t_waits(&c, 8, 0.04, 0.1, 8), 0);
+			CHECK(c.ok);
+			CHECK(t_clock_off(&c) < 0.15 && t_clock_off(&c) > -0.15);
+		}
+	}
+	// the very first wait late: started wrong, put right
+	vclock c;
+	t_display(74);
+	vclock_start(&c, 1000.0 / 74);
+	vclock_wake(&c, t_vb.t, t_vb.t + 9);
+	t_waits(&c, 100, 0.04, 0.1, 0);
+	CHECK(c.ok);
+	CHECK(fabs(t_clock_off(&c)) < 0.15);
+}
+
+TEST(monitor_clock_rate_a_little_off)
+{
+	for (int i = -1; i <= 1; i += 2) {   // the display 0.1% slower, then faster, than Windows says
+		vclock c;
+		t_display(60 * (1 + i * 0.001));
+		vclock_start(&c, 1000.0 / 60);
+		t_waits(&c, 2000, 0.04, 0.1, 0);
+		CHECK(c.ok);
+		CHECK(fabs(t_clock_off(&c)) < 0.3);
+	}
+}
+
+TEST(monitor_clock_not_used_when_the_waits_dont_fit)
+{
+	const double pair[][2] = { { 74, 60 }, { 60, 74 }, { 60, 75 }, { 144, 60 }, { 60, 144 }, { 120, 144 }, { 144, 165 }, { 60, 120 }, { 120, 60 } };
+	for (int i = 0; i < 9; i++) {   // the rate looked up, and the display's
+		vclock c;
+		t_display(pair[i][1]);
+		vclock_start(&c, 1000.0 / pair[i][0]);
+		int bad = 0;
+		for (int k = 0; k < 400; k++) { bad += t_waits(&c, 1, 0.04, 0.1, 0); CHECK(!vclock_usable(&c, t_vb.t)); }
+		CHECK(bad > 0);              // (what the log's line comes from)
+	}
+	// a variable rate (G-SYNC), 60 to 144 Hz from refresh to refresh
+	vclock c;
+	t_display(144);
+	vclock_start(&c, 1000.0 / 144);
+	for (int k = 0; k < 1000; k++) { t_vb.hz = 60 + t_rnd() * 84; t_waits(&c, 1, 0.04, 0.1, 0); CHECK(!c.ok); }
+	// a rate that isn't known
+	vclock_start(&c, 0);
+	CHECK_EQ(t_waits(&c, 100, 0.04, 0.1, 0), 0);
+	CHECK(!vclock_usable(&c, t_vb.t));
+}
+
+TEST(monitor_clock_lets_go_when_the_rate_changes)
+{
+	vclock c;
+	t_display(74);
+	vclock_start(&c, 1000.0 / 74);
+	t_waits(&c, 100, 0.04, 0.1, 0);
+	CHECK(c.ok);
+	t_vb.hz = 60;
+	int n = 0;
+	while (c.ok && n < 1000) { t_waits(&c, 1, 0.04, 0.1, 0); n++; }
+	CHECK(n <= 2 * VCLOCK_N);            // about a second
+	vclock_start(&c, 1000.0 / 60);       // looked up again
+	t_waits(&c, 2 * VCLOCK_N + 1, 0.04, 0.1, 0);
+	CHECK(c.ok);
+	CHECK(fabs(t_clock_off(&c)) < 0.15);
+}
+
+TEST(monitor_clock_goes_stale_without_waits)
+{
+	vclock c;
+	t_display(74);
+	vclock_start(&c, 1000.0 / 74);
+	t_waits(&c, 100, 0.04, 0.1, 0);
+	CHECK(vclock_usable(&c, c.last + VCLOCK_STALE - 1));
+	CHECK(!vclock_usable(&c, c.last + VCLOCK_STALE + 1));
+	t_vb.t += 1000.3;                    // nothing for a second, and the refreshes elsewhere
+	CHECK_EQ(t_waits(&c, 1, 0, 0, 0), 0);
+	CHECK(!vclock_usable(&c, t_vb.t));   // not at once: the waits have to fit again
+	t_waits(&c, 2 * VCLOCK_N, 0.04, 0.1, 0);
+	CHECK(vclock_usable(&c, t_vb.t));
+	CHECK(fabs(t_clock_off(&c)) < 0.15);
+}
+
+TEST(monitor_clock_only_with_its_switch_and_the_gpu)
+{
+	int on = g_monClockOn, want = g_gpuWanted, scale = g_scale, state = g_gpu.state;
+	vclock keep = g_mc.c;
+	double refresh = g_perf.refresh, now = perf_now();
+	g_gpuWanted = 1; g_scale = SCALE_SMOOTH; g_gpu.state = 1;
+	vclock_start(&g_mc.c, 7.7);          // (no display's period)
+	g_mc.c.ok = TRUE; g_mc.c.at = now - 1; g_mc.c.last = now;
+	g_monClockOn = 1;
+	CHECK(fabs(perf_next_refresh(now) - (now + 6.7)) < 0.001);
+	CHECK(g_perf.refresh == 7.7);
+	g_mc.c.ok = FALSE;                   // the waits don't fit: DWM
+	perf_next_refresh(now);
+	CHECK(g_perf.refresh != 7.7);
+	g_mc.c.ok = TRUE;
+	g_gpuWanted = 0;                     // the processor draws: DWM
+	perf_next_refresh(now);
+	CHECK(g_perf.refresh != 7.7);
+	g_gpuWanted = 1; g_monClockOn = 0;   // off: DWM
+	perf_next_refresh(now);
+	CHECK(g_perf.refresh != 7.7);
+	CHECK(display_period(L"\\\\.\\NO SUCH DISPLAY") == 0);
+	g_mc.c = keep; g_perf.refresh = refresh;
+	g_monClockOn = on; g_gpuWanted = want; g_scale = scale; g_gpu.state = state;
 }
 
 /* The half-drawn first picture of a zoomed battle is held only while entering the battle, and never long. */

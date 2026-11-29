@@ -81,11 +81,23 @@ static void t_reset(void)
 
 #include "t_core.c"
 #include "t_battle.c"
+#include "t_chokequeue.c"
+#include "t_mopup.c"
+#include "t_mpcontrols.c"
 #include "t_ai.c"
+#include "t_orders.c"
 #include "t_campaign.c"
 #include "t_settings.c"
+#include "t_iniupdate.c"   /* (after t_settings.c: its helpers) */
 #include "t_input.c"
 #include "t_hooks.c"
+#include "t_astar.c"
+#include "t_groupspeed.c"
+#include "t_catstop.c"     /* (after t_groupspeed.c: its stand-in mover) */
+#include "t_controls.c"
+#include "t_armybar.c"
+#include "t_battlespeed.c"
+#include "t_mopuparchers.c"   /* (after t_hooks.c: its setting test installs the hooks) */
 
 __declspec(dllexport) int run_tests(const char *filter, void *gameLo, void *gameHi)
 {

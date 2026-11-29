@@ -1,10 +1,17 @@
-Lords of the Realm II HD 1.7.0: an unofficial fan patch for the GOG and Steam versions of the game.
+Lords of the Realm II HD 1.8.0: an unofficial fan patch for the GOG and Steam versions of the game.
 You need your own copy of the game.
 
 INSTALL
-Run Lords2-HD-1.7.0-setup.exe with the game closed: it finds the GOG or Steam game (or asks for the
+Run Lords2-HD-1.8.0-setup.exe with the game closed: it finds the GOG or Steam game (or asks for the
 folder holding Lords2.exe). From the zip instead: unzip everything into the game's folder, so that
-ddraw.dll, dplayx.dll, lords2hd.ini and lords2hd.pak sit next to Lords2.exe. Then start the game as usual.
+ddraw.dll, dplayx.dll and lords2hd.pak sit next to Lords2.exe. Then start the game as usual.
+
+UPDATING
+Do the same over the old version, with the game closed. Your settings (lords2hd.ini) stay as they are:
+when the game starts it adds the new version's new settings to that file and changes nothing else
+(lords2hd.log lists them). If there is no lords2hd.ini, the game writes one with the defaults; to get
+the defaults back, delete lords2hd.ini with the game closed. Only the installer, and only over 1.4.0 or
+older, resets the settings once; it keeps the old ones as lords2hd-before-1.5.0.ini.
 
 UNINSTALL
 From Windows' Apps list; or delete ddraw.dll, dplayx.dll, lords2hd.ini, lords2hd.pak, lords2hd.log
@@ -26,8 +33,16 @@ MULTIPLAYER
 - The patch's campaign fixes (food ration, wheat, the computer's castles, besieged castles) run in a
   multiplayer game when the host has them on and every player has this same version of the patch;
   otherwise everyone plays the original rules (HostOffersFixes=0 in the host's lords2hd.ini: always
-  the original rules; 1.6.0's MultiplayerFixes line is ignored now). The battle fixes and Enemy
-  tactics stay off in multiplayer. The game keeps running when you switch windows, so nobody waits for you.
+  the original rules; 1.6.0's MultiplayerFixes line is ignored now). The battle fixes, the new
+  battle movement and Enemy tactics stay off in multiplayer. The game keeps running when you switch windows, so nobody waits for you.
+- BATTLE CONTROLS: each player plays their own, Classic or Modern, unless the host's lords2hd.ini
+  [Game] has HostBattleControls=Classic or Modern (Any, the default: each their own). If any
+  player doesn't have this same version of the patch, everyone plays Classic. A Modern order given
+  while the battle is paused goes out when it runs again. In Classic, clicks give no orders
+  while it's paused, as in the original game.
+- 1.7.0 and 1.8.0 players can play together. Everyone then plays Classic, with the original rules:
+  the campaign fixes are off. The game doesn't show a message about this, so for Modern or the host's
+  fixes, every player needs 1.8.0.
 - MULTIPLAYER LOGS: each multiplayer game writes a folder lords2hd-mp\<date and time>\ with what is
   needed to debug the session (versions, settings, all the logs and a summary of the session; the
   logs of all players share one clock, so they line up). If a game desyncs or crashes, every player zips their folder for that game and posts it
@@ -37,7 +52,7 @@ COMMUNITY
 Join the Lords of the Realm II community on Discord: https://discord.gg/uBzaMGjUR
 Multiplayer games, the multiplayer layer, and bugs and ideas for this patch.
 
-GAME FIXES (single player; lords2hd.ini [Game]; the battle ones are on F10's Battles tab)
+GAME FIXES (single player; lords2hd.ini [Game]; the battle ones are on F9's Battles tab)
 - Mop-Up fix (MopUpFix): your troops keep fighting after their first kill instead of standing idle
 - Improved pathfinding (JitterFix): no stepping back and forth, no swapping places over and over
 - Group cohesion (GroupMoveFix): groups keep together round obstacles, and yours stay where you left
@@ -49,10 +64,42 @@ GAME FIXES (single player; lords2hd.ini [Game]; the battle ones are on F10's Bat
 - The computer no longer starts a castle in every county at once (the Bishop's royal castles)
 - A wheat field lost after planting costs its grain once, not twice
 - No army can enter or strengthen a castle under siege (the game's own rule)
-ENEMY TACTICS (BattleAI, F10 Battles; not a fix but a choice): Normal (the game's own, default), Hard
+ENEMY TACTICS (BattleAI, F9 Battles; not a fix but a choice): Normal (the game's own, default), Hard
 (the computer keeps to attack or defence, keeps its archers behind its soldiers, charges together and
 storms a bridge you hold together), Legendary (Hard plus picked targets, regrouping and unit counters
 for both sides). See the README on GitHub for the full rules.
+
+NEW IN 1.8.0
+- Modern battle controls (F9, Battle screen, Battle controls; off by default: Classic, the game's own):
+  the left button selects whole groups, the right button orders them; A attack-move, S stop, H hold,
+  F hold fire, K skirmish, L / C line / column, Shift + right waypoints, a right drag lines up,
+  Ctrl+1-9 control groups. F9's Controls tab lists them all. They work in multiplayer too (see
+  MULTIPLAYER)
+- Battle screen (F9): the army bar (a card for each of your groups), a gauge of both armies' men left,
+  a report of the losses after a battle, and keys for the battle's speed (single player)
+- Battle movement (F9; single player): A* routes round what's in the way, groups that march at the
+  pace of their slowest unit and gather again after a bridge or gate, catapults that stop near a
+  taken firing spot, units that stand still in a queue. Mop-Up skips closed-in enemies. Optional, off
+  by default: Mop-Up keeps your archers shooting (MopUpArchers)
+- The battle settings have a scroll of their own: F9
+- The seasonal Town Center has a darker castle and darker peasants, on by default (F10, Display,
+  Darker Town Center; DarkTownCenter=0: the art as its artists made it). Adjusted from the art by
+  AllYourBases and CaptainRoberts (see NOTICE.md)
+- Seasonal battlefields: with BattleZoom and Seasons on (both the default), the open field, the castles
+  and the battle minimap follow the season. A custom battle keeps the last campaign's season, or summer
+  if none was played since the game started. Optional, off by default: softer troop shadows, tinted for
+  the season (SoftShadows)
+- The HD county map's roads are as bright as the original's; the blue lord's battle shield is blue (BlueShield=0: grey)
+- Drawing on the graphics card: a late new picture waits for one repeat of the last one at most
+  (before, screens above 60 Hz could get only a few new pictures a second)
+- Drawing on the processor with FSR: zoomed-in battles run faster (FSR skips what the HD art covers)
+- Slow ground in battles (PathCountersFix, single player): the game's own route search now counts it in
+  the bottom third of the field too. It doesn't matter with A* routes on (the default)
+- Custom maps: the county minimap no longer shows another map's shading (it's the game's own, enlarged)
+- The game's own Full screen option (on its Options scroll): turning it off now puts the game in a
+  window (before, the window could stay black, at every later start too). It switches Fullscreen in
+  lords2hd.ini. By ldnunes
+- Updates add their new settings to your lords2hd.ini and change nothing else in it (see UPDATING)
 
 NEW IN 1.7.0
 - Jen With a B's Mods (from Lords II Mod Manager by Jen With a B, built into the patch): F11 or Mods
@@ -121,9 +168,10 @@ VIDEOS AND MUSIC
   Lords2Resounded tool (github.com/gqzomer/Lords2Resounded) into lords2hd\music.
 
 SETTINGS
-Press F10 in the game for the settings panel (four tabs: Display, Performance, Quality of life and
-Battles; Tab switches them; a right-click closes it): most changes apply at once and are saved, the
-battle fixes from the next battle. F8 is the
+Press F10 in the game for the settings panel (Display, Performance and Quality of life; Tab
+switches them; a right-click closes it), F9 for the battle settings (Battles, Battle screen and Movement;
+with the Modern battle controls on, Controls lists their mouse buttons and keys):
+most changes apply at once and are saved, the battle fixes from the next battle. F8 is the
 game's own key again. Ctrl+F10 switches the FPS counter. F11 (or Mods on the menu bar) opens Jen With a
 B's Mods. Or edit lords2hd.ini:
 Enabled=0       the stock game
@@ -134,13 +182,18 @@ BattleZoom=0    battles at normal size
 WheelZoom=0     the mouse wheel no longer zooms the battlefield in and out (2: up to 4x instead of 2x)
 CountyZoom=0    the mouse wheel no longer zooms the county map out (twice as wide and tall) and back
 MinimapPop=1    outlined troops on the battle minimap (easier to see, black especially)
-Seasons=0       the original Town Center and peasants all year (on: it follows the season, with new peasants, from the next visit)
-JitterFix=0, GroupMoveFix=0, EngageFix=0, MopUpFix=0    each battle fix off (F10, Battles)
+BlueShield=0    the blue lord's battle shield stays grey, as in the original (default: blue, as his others; after a restart)
+Seasons=0       the original Town Center and peasants all year (on: it follows the season, with new peasants, from the next visit;
+                with BattleZoom, so do the battlefields and their minimap, from the next battle, where there are seasonal tiles)
+DarkTownCenter=0  the seasonal Town Center as its artists made it (on: a darker castle and some darker peasants, from the next visit)
+SoftShadows=1   with BattleZoom, troops' shadows darken the ground, tinted for the season, instead of being black (after a restart)
+JitterFix=0, GroupMoveFix=0, EngageFix=0, MopUpFix=0    each battle fix off (F9, Battles)
 HDScreens=0, HDTiles=0, SharpText=0, ShoreWaves=0    turn each kind of HD art off
 HDVideos=0      the videos at their original detail
 Upscale=fsr     AMD FSR 1 (default); catmullrom = the scaling of 1.3, bilinear = softer still
 Renderer=cpu    the processor draws the picture instead of the graphics card (after a restart)
 RepeatFrames=0  a refresh with nothing new from the game shows nothing new (the counter then dips)
+MonitorClock=1  picture timing from the monitor the game is on, for several monitors with different rates (a test; default 0)
 FpsCounter=1    frames a second in the corner; 2 = detailed timings
 CursorScale=50  cursor size in percent
 FrameLimit=120  game frames a second; 0 = as fast as the CPU allows, as the original
@@ -148,6 +201,16 @@ TutorialOnce=0  show the tutorial scrolls every time, as the original (default: 
 WASD=0          W, A, S, D do not scroll the map
 ArrowKeys=0     the arrow keys do not scroll the map
 BattleAI=1      Hard enemy tactics in field battles; 2 = Legendary; 0 = Normal, the game's own (default)
+BattleControls=Modern  the Modern battle controls (default: Classic, the game's own)
+HostBattleControls=Classic  in multiplayer games you host everyone plays Classic; or Modern (default: Any, each their own)
+ArmyBar=0, StrengthGauge=0, BattleReport=0    no army bar, strength gauge or battle report
+PathAStar=0     blocked units find their way with the game's own search instead of A* (single player)
+PathCountersFix=0  with PathAStar=0: the game's own search as it was (slow ground free in places; single player)
+GroupSpeed=0    groups do not keep together on the march (single player)
+ChokeWait=0     a group's first units do not wait for the rest after a bridge or gate (single player)
+CatapultStop=0  catapults do not stop near a taken firing spot (single player)
+MopUpArchers=1  Mop-Up keeps your archers and crossbowmen shooting (default: off; single player)
+BattleSpeedKeys=0  no battle speed keys (default: Numpad + / - for 0.5x-3x, Numpad * back to 1x; single player)
 CycleKeys=0     , and . (and the < > buttons) do not jump through your counties and armies
 ArmyPanel=0     no army scroll beside the side panel while one of your armies is selected
 Letters=0       diplomatic letters start empty, as the original (default: a fresh letter each time)

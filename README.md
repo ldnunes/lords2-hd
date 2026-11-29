@@ -4,13 +4,61 @@ An unofficial fan patch for the GOG and Steam versions of **Lords of the Realm I
 modern widescreen monitor, shows the game's art and videos at double detail, and fixes how battles
 play. You need your own copy of the game; the patch changes none of its files.
 
-Current version: **1.7.0** · [Download](https://github.com/skaldic/lords2-hd/releases/latest) ·
-[Watch 1.6.0's new features (67 s)](https://github.com/skaldic/lords2-hd/releases/latest/download/lords2hd-1.6.0.mp4) ·
+Current version: **1.8.0** · [Download](https://github.com/skaldic/lords2-hd/releases/latest) ·
+[Watch what's new in 1.8.0](https://github.com/skaldic/lords2-hd/releases/latest/download/lords2hd-1.8.0.mp4) ·
 [Community Discord](https://discord.gg/uBzaMGjUR)
 
 ![The armoury, widened](https://github.com/skaldic/lords2-hd/releases/latest/download/armoury.jpg)
 
+## New in 1.8.0
+
+- **Modern battle controls** (off by default: F9 → Battle screen → Battle controls → Modern): the left
+  button selects whole groups and the right button orders them, with attack-move, stop, hold, hold
+  fire, skirmish, waypoints, line-ups and control groups on Ctrl+1-9. Classic, the game's own controls,
+  stays the default. See [Modern battle controls](#modern-battle-controls) for every button and key,
+  and [Multiplayer](#multiplayer) for how it works there.
+- **The battle screen**: the army bar (a card for each of your groups), a gauge of both armies' men
+  left, a report of each side's losses after the battle, and keys for the battle's speed (Numpad + and
+  -, 0.5x to 3x; single player).
+- **Battle movement** (single player): blocked units find their way with a new search (A*), groups
+  march at the pace of their slowest unit and gather again after a bridge or gate, catapults stop near
+  a taken firing spot, and units queueing at a bridge or gate stand still. Mop-Up skips enemies closed
+  in by their own men and waits less when a way is blocked. Optional: Mop-Up can keep your archers
+  shooting (off by default).
+- **Battle settings on a scroll of their own**: F9. Each of the new battle features has its own switch.
+- **A darker Town Center**: the seasonal Town Center has a darker castle and darker peasants, on by
+  default (F10 → Display → Darker Town Center; `DarkTownCenter=0`: the art as its artists made it).
+  Adjusted from the art by AllYourBases and CaptainRoberts (see [NOTICE.md](NOTICE.md)).
+- **Seasonal battlefields**: with Battle zoom-out on, the open field, the castles and the battle minimap
+  follow the season (spring green, autumn gold, or winter snow with patches of bare ground) with `Seasons`
+  on, the default. A custom battle keeps the last campaign's season, or summer if none was played since
+  the game started. Optional: softer troop shadows, tinted for the season (`SoftShadows=1`; off by default).
+- The HD county map's roads are as bright as the original's, and the blue lord's shield in battles is blue
+  (`BlueShield=0`: grey, as in the original).
+- **Drawing on the graphics card**: a new picture that comes late waits for one repeat of the last one
+  at most. Before, on screens above 60 Hz, only a few new pictures a second could reach the screen.
+- **Drawing on the processor with FSR**: zoomed-in battles run faster, because FSR now skips the parts
+  of the battlefield that HD art covers.
+- **Slow ground in battles** (`PathCountersFix`, single player): the game's own route search now counts
+  slow ground in the bottom third of the field too. It doesn't matter with the new A* search on, which
+  is the default. The open-lords2 project found the bug.
+- **Custom maps**: the county minimap no longer shows another map's shading over a custom map. A custom
+  map's minimap is the game's own, enlarged.
+- **The game's own Full screen option** (on its Options scroll): turning it off now puts the game in a
+  window. Before, the window could stay black, at every later start too. The option now switches the
+  patch's own `Fullscreen` setting. By ldnunes.
+- **Updates add new settings to your `lords2hd.ini`** and change nothing else in it, and the zip no
+  longer has an ini that would replace yours.
+- **1.7.0 and 1.8.0 players can play together**, in Classic with the original rules; see
+  [Multiplayer](#multiplayer).
+
+![A battle with the army bar and the strength gauge](https://github.com/skaldic/lords2-hd/releases/latest/download/battle.jpg)
+
+![The same battlefield in spring, summer, autumn and winter](https://github.com/skaldic/lords2-hd/releases/latest/download/battleseasons.jpg)
+
 ## New in 1.7.0
+
+[Watch 1.7.0's new features (79 s)](https://github.com/skaldic/lords2-hd/releases/download/v1.7.0/lords2hd-1.7.0.mp4)
 
 - **Jen With a B's Mods**: Jen With a B's Lords II Mod Manager, built into the patch with Jen's
   consent, so one `ddraw.dll` does it all. Open it with F11 or Mods on the menu bar. It has fixes (the
@@ -28,7 +76,9 @@ Current version: **1.7.0** · [Download](https://github.com/skaldic/lords2-hd/re
 
 ## New in 1.6.0
 
-- **Enemy tactics: Hard and Legendary** (F10 → Battles). The computer stops switching between attack
+[Watch 1.6.0's new features (67 s)](https://github.com/skaldic/lords2-hd/releases/download/v1.6.0/lords2hd-1.6.0.mp4)
+
+- **Enemy tactics: Hard and Legendary** (now F9 → Battles). The computer stops switching between attack
   and defence every few seconds, keeps its archers behind its soldiers, charges together and storms a
   bridge you hold instead of pouring onto it. Legendary adds picked targets, regrouping and unit
   counters (pikemen against knights, swordsmen against pikemen). Normal, the game's own, stays the
@@ -64,7 +114,7 @@ Current version: **1.7.0** · [Download](https://github.com/skaldic/lords2-hd/re
 - **New widened paintings:** the armoury's side passages lit by its torches, the castle builder's
   brick wall, and seamless sides on the custom game, battle setup, greatest nobles and results
   screens. The town keeps the original's grain in its grass and dirt.
-- **Minimap outlines** (F10 → Battles): troops on the battle minimap get a thin dark ring, so they
+- **Minimap outlines** (now F9 → Battles): troops on the battle minimap get a thin dark ring, so they
   stand out, the black player's especially.
 - Zoomed-out battles no longer freeze while scrolling over a forest, and clicks work across the whole
   battlefield.
@@ -75,7 +125,7 @@ Current version: **1.7.0** · [Download](https://github.com/skaldic/lords2-hd/re
 | | |
 |---|---|
 | ![Castle builder](https://github.com/skaldic/lords2-hd/releases/latest/download/castle.jpg) | ![The town](https://github.com/skaldic/lords2-hd/releases/latest/download/town.jpg) |
-| ![A zoomed-out battle with minimap outlines](https://github.com/skaldic/lords2-hd/releases/latest/download/battle.jpg) | ![F10 → Battles, with Enemy tactics](https://github.com/skaldic/lords2-hd/releases/latest/download/tactics.jpg) |
+| ![F9 → Controls, with the Modern battle controls on](https://github.com/skaldic/lords2-hd/releases/latest/download/controls.jpg) | ![F9 → Battles, with Enemy tactics](https://github.com/skaldic/lords2-hd/releases/latest/download/tactics.jpg) |
 | ![Custom game](https://github.com/skaldic/lords2-hd/releases/latest/download/custom.jpg) | ![Battle setup](https://github.com/skaldic/lords2-hd/releases/latest/download/skirmish.jpg) |
 | ![County map](https://github.com/skaldic/lords2-hd/releases/latest/download/map.jpg) | ![Kingdom overview](https://github.com/skaldic/lords2-hd/releases/latest/download/overview.jpg) |
 
@@ -89,7 +139,7 @@ The screenshots are hosted on the release: this repository holds no game art.
   and the full-screen paintings are widened
 - Battles can zoom out to show four times the field, and the mouse wheel zooms back in round the
   cursor; on the county map the wheel shows four times as much of it
-- The Town Center changes with the seasons (community art)
+- The Town Center (community art) and, with Battle zoom-out on, the battlefields change with the seasons
 - Double-detail paintings, ground, buildings, troops, noble portraits, minimap, panels, lettering and
   videos
 - Drawn by the graphics card (Direct3D 11) and upscaled with AMD FidelityFX Super Resolution 1, with
@@ -112,8 +162,14 @@ The screenshots are hosted on the release: this repository holds no game art.
 - Mop-Up hunts down every enemy it can walk to, and your orders still take over; only knights and macemen go
   a long way round for one, slower troops take the enemy at hand
 - A tougher computer if you want one: Hard and Legendary enemy tactics (see Game fixes)
-- Each of these on its own switch, on F10's Battles tab
-- Troops outlined on the battle minimap, if you like (F10 → Battles)
+- Blocked units find their way with a new search (A*); groups march at the pace of their slowest unit
+  and gather again after a bridge, gate or gap; a catapult stops near a firing spot that's taken
+- Optional Modern controls (select whole groups, right-click to order, attack-move, control groups),
+  in multiplayer too
+- An army bar with a card for each of your groups, a strength gauge, a report of the losses after the
+  battle, and keys for the battle's speed
+- Each of these on its own switch in the battle settings (F9)
+- Troops outlined on the battle minimap, if you like (F9 → Battles)
 
 **Comfort**
 - An in-game settings panel on F10, drawn as one of the game's scrolls; an FPS counter on Ctrl+F10
@@ -129,23 +185,62 @@ The screenshots are hosted on the release: this repository holds no game art.
   120
 - Every feature can be switched off, in the F10 panel or in `lords2hd.ini`
 
+## Modern battle controls
+
+They're off by default. Turn them on with F9 → Battle screen → Battle controls → Modern, and they start
+with the next battle. F9's Controls tab shows this list in the game.
+
+| Press | What it does |
+|---|---|
+| **Selecting groups** | |
+| Left-click a man | Selects his group |
+| Double-click a man | Selects every group of his kind in view |
+| Drag a box | Selects every group it touches |
+| Shift + click or drag | Adds or removes groups |
+| F2 | Selects the whole army |
+| Esc, or left-click the ground | Deselects |
+| **Orders** | |
+| Right-click the ground | Moves there |
+| Right-click an enemy | Attacks it |
+| Drag with the right button | Lines the groups up along the drag |
+| Shift + right-click | Adds a waypoint |
+| A, then left-click | Moves there and attacks anything on the way (attack-move) |
+| S | Stops |
+| **Stances and formations** | |
+| H | Holds position, without chasing |
+| F | Hold fire, on or off |
+| K | Skirmish, on or off: archers keep their distance |
+| L | Forms a line |
+| C or V | Forms a column |
+| **Control groups and scrolling** | |
+| Ctrl + 1-9 | Stores the selected groups on that key |
+| Shift + 1-9 | Adds them to that key |
+| 1-9 | Selects that key's groups; pressed twice, also moves the view there |
+| Arrow keys | Scroll the battlefield (W, A, S and D don't scroll in Modern battles) |
+
+A left click on the battle minimap moves the view there.
+
+A right click can go wrong when the game is running slowly. Classic doesn't have this problem.
+
 ## Game fixes
 
 Bugs of the original game are fixed in single player, each with its own switch under `[Game]` in
 `lords2hd.ini`:
 
-- **Mop-Up** (`MopUpFix`, F10 → Battles → Mop-Up fix): your troops keep fighting after their first
+- **Mop-Up** (`MopUpFix`, F9 → Battles → Mop-Up fix): your troops keep fighting after their first
   kill instead of standing idle, and pick the nearest enemy they can actually reach
 - **Improved pathfinding** (`JitterFix`): no stepping back and forth, no swapping places over and over
 - **Group cohesion** (`GroupMoveFix`): groups keep together round obstacles
 - **Improved engagement** (`EngageFix`): idle soldiers and archers react to enemies close by, as
   described above
+- **Slow ground** (`PathCountersFix`): the game's own route search counts slow ground in the bottom
+  third of the field too. Found by the open-lords2 project. With A* routes on, it no longer matters
 - **The computer's castles** (`CastleCapFix`): a computer lord no longer starts a castle in every
   county at once (the Bishop's royal castles everywhere)
 - **Wheat** (`WheatFix`): a wheat field lost after planting costs its grain once, not twice
 - **Besieged castles** (`SiegeGarrisonFix`): no army can enter or strengthen a castle under siege
 
-Not a fix but a choice: **Enemy tactics** (`BattleAI`, F10 → Battles). Normal is the game's own battle AI.
+Not a fix but a choice: **Enemy tactics** (`BattleAI`, F9 → Battles). Normal is the game's own battle AI.
 On Hard, in field battles, the computer picks attack or defence once instead of switching every few
 seconds, keeps its archers behind its soldiers (shooting, stepping back from yours, and walking up into
 range when its soldiers are fighting out of their reach), sends its
@@ -168,7 +263,8 @@ Legendary plays like Hard, and also:
   swordsmen are strong against pikemen and maces against knights, and knights and swordsmen cut down the
   lightly armoured (peasants, archers and macemen, who hit hard but fall fast; crossbowmen are armoured).
 
-In multiplayer, Enemy tactics and the battle fixes stay off, so everyone plays the same battles.
+In multiplayer, Enemy tactics, the battle fixes and the new battle movement stay off, so everyone plays
+the same battles.
 
 ## Multiplayer
 
@@ -188,7 +284,15 @@ game's own multiplayer desyncs. Every player needs the same `dplayx.dll`.
 - The game keeps running when you switch windows, so nobody waits for you.
 - **Game fixes:** the host decides. Its campaign fixes (food ration, wheat, castle cap, siege garrison)
   run when every player has the same version of the patch; otherwise everyone plays the original rules.
-  The battle fixes and Enemy tactics stay off in multiplayer.
+  The battle fixes, the new battle movement and Enemy tactics stay off in multiplayer.
+- **Battle controls:** each player plays their own, Classic or Modern, unless the host sets
+  `HostBattleControls=Classic` or `Modern` in `lords2hd.ini` `[Game]`: then everyone plays that one.
+  If any player doesn't have this same version of the patch, everyone plays Classic. A Modern
+  order given while the battle is paused goes out when it runs again. In Classic, clicks
+  give no orders while it's paused, as in the original game.
+- **1.7.0 and 1.8.0 players can play together.** Everyone then plays Classic, with the original rules:
+  the campaign fixes are off. The game doesn't show a message about this, so for Modern or the host's
+  fixes, every player needs 1.8.0.
 - **Multiplayer logs:** each multiplayer game writes a folder `lords2hd-mp\<date and time>\` in the
   game's folder from the moment a second player joins the lobby, with what's needed to debug the
   session: the logs (stamped with one session clock, so all players' logs line up) and a summary of the
@@ -197,7 +301,7 @@ game's own multiplayer desyncs. Every player needs the same `dplayx.dll`.
 
 ## Install
 
-Download `Lords2-HD-1.7.0-setup.exe` from the [releases page](https://github.com/skaldic/lords2-hd/releases)
+Download `Lords2-HD-1.8.0-setup.exe` from the [releases page](https://github.com/skaldic/lords2-hd/releases)
 and run it with the game closed. It finds the GOG or Steam game by itself (or asks for the folder
 holding `Lords2.exe`), adds the patch, and leaves the game's own files alone. Uninstall it from
 Windows' Apps list. Windows may warn that the publisher is unknown: the installer is not code-signed.
@@ -210,9 +314,13 @@ these replace them.
 **Updating:** run the installer over the old version. Coming from 1.4.0 or older, your settings go
 back to the 1.5.0 defaults once (widescreen, the battle fixes and the sharper videos on); the old
 ones are kept as `lords2hd-before-1.5.0.ini` beside it. Later updates keep your settings.
+From 1.8.0 on, a new version also adds its new settings to your `lords2hd.ini` the first time the game
+starts, and changes nothing else in it. `lords2hd.log` lists what it added. For the defaults again,
+delete `lords2hd.ini` with the game closed; the game writes a new one at the next start.
 
-Rather unzip by hand? `Lords2-HD-1.7.0.zip` holds the same files: unzip it into the game's folder,
-replacing the old files (`lords2hd.ini` too, for the new defaults).
+Rather unzip by hand? `Lords2-HD-1.8.0.zip` holds the same files: unzip it into the game's folder,
+replacing the old files. Up to 1.7.0 the zip has a `lords2hd.ini` too, which replaces your settings:
+leave that file out to keep them. From 1.8.0 on, the zip has none, so unzipping keeps your settings.
 
 ## Videos and music
 
@@ -247,14 +355,21 @@ as they are.
 
 ## Settings
 
-Press **F10** in the game: a scroll lists the settings on four tabs, Display, Performance, Quality
-of life and Battles (Tab switches them); click a line (or use the arrow keys and Enter) to change
-it, right-click to close. Most changes apply at once; those marked * (widescreen, battle zoom-out,
-drawing on the graphics card or the processor) after a restart, and the battle fixes from the next
-battle. **Ctrl+F10** switches the FPS counter: off, frames a second, or detailed timings.
+Press **F10** in the game: a scroll lists the settings on three tabs, Display, Performance and Quality
+of life (Tab switches them). **F9** opens the battle settings on a scroll of their own, with three
+tabs, Battles, Battle screen and Movement; with the Modern battle controls on, a fourth, Controls,
+lists their mouse buttons and keys on four pages (Previous and Next, the arrow keys or the mouse wheel
+turn them). The line at the bottom of the F10 scroll opens it
+too, and F10 goes back. Click a line (or use the arrow keys
+and Enter) to change it, right-click to close. Most changes apply at once; those marked * (widescreen,
+battle zoom-out, drawing on the graphics card or the processor) after a restart, and the battle fixes,
+the battle controls, A* routes, group speed and the waits after chokes from the next battle. A switch
+that was off when the game started says "(restart)" when turned on. **Ctrl+F10** switches the FPS
+counter: off, frames a second, or detailed timings.
 
 The same can be reached with the mouse from the menu bar at the top of the county map and battles,
-which reads File, Options, Help, **Mods**, **HD**: HD opens the scroll at any of its four tabs, and
+which reads File, Options, Help, **Mods**, **HD**: HD opens the scroll at Display, Performance or
+Quality of life, or the battle settings at Battles, and
 Mods (while Jen With a B's Mods is on) opens that panel at any of its groups. On the county map at 4:3
 the rival lords' shields leave room for four titles only: there Help is named Mods and its list starts
 with **Mod Menu**, as in Jen's Mod Manager, with the game's help below it.
@@ -268,6 +383,7 @@ with **Mod Menu**, as in Jen's Mod Manager, with the game's help below it.
 | Display | Widescreen * | On, Off | On | `Wide` |
 | Display | County map zoom-out | On, Off | On | `CountyZoom` |
 | Display | Seasonal Town Center | On, Off (original) | On | `Seasons` |
+| Display | Darker Town Center | On, Off | On | `DarkTownCenter` |
 | Performance | Upscaling | AMD FSR 1 (sharpest), Catmull-Rom (sharp), Bilinear (soft) | AMD FSR 1 | `Upscale` |
 | Performance | Drawing * | Graphics card, Processor | Graphics card | `Renderer` |
 | Performance | Frame limit | 120 a second, Off (as the original) | 120 a second | `FrameLimit` |
@@ -288,6 +404,16 @@ with **Mod Menu**, as in Jen's Mod Manager, with the game's help below it.
 | Battles | Battle zoom-out * | On, Off | On | `BattleZoom` |
 | Battles | Wheel zoom | Up to 2x (normal size), Up to 4x, Off | Up to 2x | `WheelZoom` |
 | Battles | Minimap outlines | On, Off | Off | `MinimapPop` |
+| Battle screen | Battle controls | Classic, Modern | Classic | `BattleControls` |
+| Battle screen | Army bar | On, Off | On | `ArmyBar` |
+| Battle screen | Strength gauge | On, Off | On | `StrengthGauge` |
+| Battle screen | Battle report | On, Off | On | `BattleReport` |
+| Battle screen | Battle speed keys | On, Off | On | `BattleSpeedKeys` |
+| Movement | A* routes | On, Off | On | `PathAStar` |
+| Movement | Group speed | On, Off | On | `GroupSpeed` |
+| Movement | Waits after chokes | On, Off | On | `ChokeWait` |
+| Movement | Catapult stop | On, Off | On | `CatapultStop` |
+| Movement | Mop-Up archers | On, Off | Off | `MopUpArchers` |
 | Game | Weather wrecks fields | On (original), Off | On | `FieldDestruction` |
 | Game | Uncapped game speed | Off (original), On | Off | `UncappedSpeed` |
 | Game | Black Death | On (original), Milder, Off | On | `BlackDeath` |
@@ -367,6 +493,11 @@ other mods.
 
 ![The Performance tab and the FPS counter](https://github.com/skaldic/lords2-hd/releases/latest/download/performance.jpg)
 
+With Battle zoom-out on, `Seasons` (Display, Seasonal Town Center) also makes the battlefields and their minimap
+follow the season, from the next battle, where `lords2hd\sprites` or `lords2hd.pak` has seasonal tiles for them.
+`SoftShadows=1` (off by default, only in `lords2hd.ini`, after a restart), also with Battle zoom-out on, makes troops'
+shadows darken the ground, tinted for the season, instead of being black.
+
 Everything is saved in `lords2hd.ini` next to the exe; [hd/INSTALL.txt](hd/INSTALL.txt) lists all
 its keys and is also the readme that comes with the patch.
 
@@ -398,7 +529,12 @@ The new left and right parts of the widened paintings:
 The seasonal Town Center (spring, summer, autumn and winter) and its new idle peasants are community
 art by AllYourBases and CaptainRoberts (CaptainRoberts made the Town Center and the idle serfs): the
 Town Center pictures were made with an AI image model, the idle serfs drawn by hand. Both were fitted to the game's pictures by the patch's tools; with the switch off the Town Center
-is the upscaled original.
+is the upscaled original. The darker look (Darker Town Center) is the same art with its brightness and contrast
+adjusted by `tools/town_dark.py`, after a darkened reference picture; nothing is repainted.
+
+The seasonal battlefield tiles (spring, autumn and winter) are the patch's own: the game's upscaled tiles,
+recoloured by `tools/season_battle.py` (no AI image model was used for that). Winter's patches of bare ground are put
+together by the patch as it draws the battlefield.
 
 The town screen has the original's grain put back over the upscaled picture. The voices are the
 game's own recordings, restored with [Lords2Resounded](https://github.com/gqzomer/Lords2Resounded)
@@ -418,8 +554,11 @@ Better versions are welcome on the Discord.
   county map zoom-out (his ZoomUI).
 - **Jen With a B** (jenwithab), for the fixes and mods of the Lords II Mod Manager behind Jen With a B's Mods,
   brought in with Jen's consent.
+- **brettins** and the [open-lords2](https://github.com/brettins/open-lords2) project, for finding the
+  battle route search's bug behind `PathCountersFix`.
 - **AllYourBases** and **CaptainRoberts**, for the seasonal Town Center art; CaptainRoberts also for
   the new idle serfs.
+- **ldnunes**, for the fix to the game's own Full screen option.
 - The Discord community, for the bug reports and ideas behind this release (the minimap outlines
   among them).
 - The member of the GOG community who shared the disc-quality videos in the SMK_HIGH thread.

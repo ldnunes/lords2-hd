@@ -2,7 +2,8 @@
 # click-through, its sound muted) by posting messages to it: nothing touches the real mouse, keyboard
 # or screen. Positions are the game's own coordinates (640x480; on the widened map x runs negative
 # over the spare columns, as drive.ps1's wclick).
-#   wait:<seconds>  click:<x>,<y>  rclick:<x>,<y>  move:<x>,<y>  key:{ESC}|{ENTER}|...  shot:<name>
+#   wait:<seconds>  click:<x>,<y>  rclick:<x>,<y>  rdown:<x>,<y> rup:<x>,<y> (a right drag)  move:<x>,<y>  key:{ESC}|{ENTER}|...  shot:<name>
+#   char:<text> (typed characters)  mods:<n> (hold 1 Shift, 2 Ctrl, 3 both, 0 let go; e.g. mods:2 key:1 mods:0 = Ctrl+1)
 # -Start launches the game first (and waits for its window); -Stop closes it at the end.
 [CmdletBinding(PositionalBinding = $false)]
 param(
@@ -29,7 +30,7 @@ $view = [IntPtr][long]((Get-Content $info -ErrorAction Stop) -split ' ')[0]
 $base = 0x8100   # WM_REMOTE in lords2hd.c
 function Post([int]$n, [long]$w, [long]$l) { [void][BG.M]::PostMessage($view, $base + $n, [IntPtr]$w, [IntPtr]$l) }
 function XY([string]$a) { $x, $y = $a -split ','; return ([long][int]$y -shl 16) -bor ([int]$x -band 0xffff) }
-$keys = @{ '{ESC}' = 0x1b; '{ENTER}' = 0x0d; '{LEFT}' = 0x25; '{UP}' = 0x26; '{RIGHT}' = 0x27; '{DOWN}' = 0x28; '{TAB}' = 0x09; '{BACKSPACE}' = 0x08; '{SPACE}' = 0x20; '{F8}' = 0x77; '{F10}' = 0x79; '{F11}' = 0x7a; '{COMMA}' = 0xBC; '{PERIOD}' = 0xBE }
+$keys = @{ '{ESC}' = 0x1b; '{ENTER}' = 0x0d; '{LEFT}' = 0x25; '{UP}' = 0x26; '{RIGHT}' = 0x27; '{DOWN}' = 0x28; '{TAB}' = 0x09; '{BACKSPACE}' = 0x08; '{SPACE}' = 0x20; '{F2}' = 0x71; '{F8}' = 0x77; '{F9}' = 0x78; '{F10}' = 0x79; '{F11}' = 0x7a; '{COMMA}' = 0xBC; '{PERIOD}' = 0xBE; '{ADD}' = 0x6B; '{SUBTRACT}' = 0x6D; '{MULTIPLY}' = 0x6A; '{MINUS}' = 0xBD; '{EQUALS}' = 0xBB }
 New-Item -ItemType Directory -Force $shots | Out-Null
 foreach ($step in $Steps) {
     if (-not [BG.M]::IsWindow($view)) { "the game's window is gone (step '$step')"; break }
@@ -40,6 +41,8 @@ foreach ($step in $Steps) {
         'click'  { $l = XY $arg; Post 1 0 $l; Start-Sleep -Milliseconds 120; Post 2 0 $l; Start-Sleep -Milliseconds 80; Post 3 0 $l; Start-Sleep -Milliseconds 60 }
         'rclick' { $l = XY $arg; Post 1 0 $l; Start-Sleep -Milliseconds 120; Post 5 0 $l; Start-Sleep -Milliseconds 80; Post 6 0 $l; Start-Sleep -Milliseconds 60 }
         'down'   { $l = XY $arg; Post 1 0 $l; Start-Sleep -Milliseconds 120; Post 2 0 $l; Start-Sleep -Milliseconds 80 }
+        'rdown'  { $l = XY $arg; Post 1 0 $l; Start-Sleep -Milliseconds 120; Post 5 0 $l; Start-Sleep -Milliseconds 80 }   # the right button: down here ...
+        'rup'    { $l = XY $arg; Post 1 0 $l; Start-Sleep -Milliseconds 120; Post 6 0 $l; Start-Sleep -Milliseconds 60 }   # ... up there (a right drag)
         'up'     { $l = XY $arg; Post 1 0 $l; Start-Sleep -Milliseconds 120; Post 3 0 $l; Start-Sleep -Milliseconds 60 }
         'burst'  { Get-ChildItem $game -Filter "lords2hd-burst-*.bmp" | Remove-Item; Post 9 ([int]$arg) 0 }   # keep the next n frames shown
         'getburst' {   # end the burst, save it as shots\<name>\NN-<ms>.png
@@ -54,6 +57,7 @@ foreach ($step in $Steps) {
         }
         'mopup'  { Post 25 ([int]$arg) 0 }   # battle test: Mop-Up for side n at the next battle step
         'march'  { $x, $y = $arg -split ','; Post 26 (([int]$y -shl 16) -bor [int]$x) 0 }   # battle test: every human group marches to x,y
+        'army'   { $x, $y = $arg -split ','; Post 30 (([int]$y -shl 16) -bor [int]$x) 0 }   # battle test: all of side 1's soldiers as one group, to x,y
         'wheel'  { $n, $x, $y = $arg -split ','; Post 27 ([int]$n) (([long][int]$y -shl 16) -bor ([int]$x -band 0xffff)) }   # wheel:<notches>,<client x>,<client y> (+ in, - out; window px)
         'video'  { Post 8 ([int]$arg) 0 }   # play video n of the DLL's test table (hang, jail, axmen, cart, win_game, intro, credits, castle1, bat_win1, imptitle)
         'shot1x' {   # the game's own frame at 1x (no HD art, no scaling) as shots\<name>.png
@@ -92,6 +96,9 @@ foreach ($step in $Steps) {
         'wasd' { Post 15 ([int]$arg) 0 }   # WASD held: 1 A, 2 D, 4 W, 8 S, 0 released
         'battleend' { Post 11 ([int]$arg) 0 }   # (battleend:1 leaves it where the game puts it)   # testing: show the end-of-battle scroll and video over a running battle
         'edge'   { Post 7 ([int]$arg) 0 }   # mouse held at screen edges: 1 left, 2 right, 4 top, 8 bottom, 0 off
+        'char'   { foreach ($c in $arg.ToCharArray()) { Post 28 ([int][char]$c) 0; Start-Sleep -Milliseconds 40 } }   # typed characters (WM_CHAR), as the game reads H and V
+        'mods'   { Post 29 ([int]$arg) 0; Start-Sleep -Milliseconds 40 }   # hold modifiers until the next mods: 1 Shift, 2 Ctrl, 3 both, 0 let go
+        'gamespeed' { Post 31 ([int]$arg) 0 }   # testing: the game speed slider's value (10-100, the game's default 90)
         'key'    {
             if ($keys.ContainsKey($arg)) { Post 4 $keys[$arg] 0 }
             else { foreach ($c in $arg.ToCharArray()) { Post 4 ([int][char]([string]$c).ToUpper()) 0; Start-Sleep -Milliseconds 40 } }

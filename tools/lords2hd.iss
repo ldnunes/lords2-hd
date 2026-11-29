@@ -42,7 +42,8 @@ Source: "..\dist\stage\ddraw.dll"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\dist\stage\lords2hd.pak"; DestDir: "{app}"; Flags: ignoreversion
 ; the multiplayer layer (LotR2 Fix dplayx.dll by Wolfe and Socius): everyone in a game needs the same one
 Source: "..\dist\stage\dplayx.dll"; DestDir: "{app}"; Flags: ignoreversion
-; the settings are the player's: kept on an update; except once, updating from before 1.5.0 (an ini
+; the settings are the player's: kept on an update (the game adds new ones when it starts:
+; hd\ini_update.h); except once, updating from before 1.5.0 (an ini
 ; without [Patch] IniVersion): replaced by the 1.5.0 defaults, the old one kept as lords2hd-before-1.5.0.ini
 Source: "..\dist\stage\lords2hd.ini"; DestDir: "{app}"; Flags: onlyifdoesntexist
 Source: "..\dist\stage\lords2hd.ini"; DestDir: "{app}"; Flags: ignoreversion; Check: IniFromBefore150; BeforeInstall: BackupOldIni

@@ -23,8 +23,13 @@ it. It will be taken down on request from the rights holders.
   and CaptainRoberts (the Town Center and the idle serfs by CaptainRoberts), shared with the community
   for this patch. The seasonal Town Center pictures were made with an AI image model from the game's
   own Town Center; the idle serfs are drawn by hand. The patch's tools fitted the
-  overlays to the base pictures. Like the rest of the art, it is meant only for use with a copy of
+  overlays to the base pictures. The `_dark` files (`[Display] DarkTownCenter`) are the same art with
+  its brightness and contrast adjusted by `tools/town_dark.py`, after a darkened reference picture; nothing is
+  repainted, and the art is still AllYourBases' and CaptainRoberts'. Like the rest of the art, it is meant only for use with a copy of
   the game you own.
+- The seasonal battlefield tiles (the `t32_` files ending in `_spring`, `_autumn` and `_winter`) are not
+  community art: they are the game's own tiles, upscaled like the rest and recoloured by
+  `tools/season_battle.py`. No AI image model was used for the recolouring.
 - The videos' upscaled frames (`lords2hd.pak`, `videohd/`) are the game's own frames enlarged with
   Real-ESRGAN, blended half and half with the original frame and gently de-dithered.
 
@@ -58,6 +63,12 @@ reclaim, castle garrisons, castle designs, uncapped game speed, the Black Death,
 uncapped resources, the resource multiplier, army size, scaled army icons, and unit stats and costs.
 They are written anew in `hd/lords2hd.c`, following the places in the game and the rules the Mod
 Manager uses; none of its code is included.
+
+## open-lords2
+
+The bug fixed by `[Game] PathCountersFix` (the battle route search clears only part of its step counters)
+was found by the [open-lords2](https://github.com/brettins/open-lords2) project by brettins. The fix is
+written for this patch; none of that project's code is included.
 
 ## AMD FidelityFX Super Resolution 1
 

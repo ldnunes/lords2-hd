@@ -411,6 +411,98 @@ TEST(fsr_flat_stays_flat)
 	CHECK(!fsr_rcas(NULL, 8, NULL, 7, 10, 8));  // too narrow
 }
 
+// FSR's 2x step with the pixels the HD art covers left out (a battle zoomed in with the wheel, drawn on the
+// CPU, dropped to a few pictures a second and slowed the battle with it).
+TEST(fsr_easu_skip_leaves_only_those_blocks)
+{
+	int w = 96, h = 64;
+	DWORD *src = malloc(w * h * 4), *full = malloc(w * h * 16), *part = malloc(w * h * 16);
+	BYTE *skip = malloc(w * h);
+	REQUIRE(src && full && part && skip);
+	for (int i = 0; i < w * h; i++) { src[i] = t_rand() & 0xffffff; skip[i] = t_rand() % 3 != 0; }
+	for (int i = 0; i < w * h * 4; i++) part[i] = 0xdeadbeef;
+	REQUIRE(fsr_easu(src, w, h, w, full, 2 * w, 2 * h, 2 * w));
+	REQUIRE(fsr_easu_skip(src, w, h, w, part, 2 * w, 2 * h, 2 * w, skip));
+	int bad = 0;
+	for (int y = 0; y < 2 * h; y++)
+		for (int x = 0; x < 2 * w; x++)
+			if (part[y * 2 * w + x] != (skip[(y / 2) * w + x / 2] ? 0xdeadbeef : full[y * 2 * w + x])) bad++;
+	CHECK_EQ(bad, 0);
+	// not the 2x step: nothing is left out (and the next call without a mask leaves nothing out either)
+	DWORD *o1 = malloc(150 * 100 * 4), *o2 = malloc(150 * 100 * 4);
+	REQUIRE(o1 && o2);
+	REQUIRE(fsr_easu(src, w, h, w, o1, 150, 100, 150));
+	REQUIRE(fsr_easu_skip(src, w, h, w, o2, 150, 100, 150, skip));
+	CHECK(!memcmp(o1, o2, 150 * 100 * 4));
+	REQUIRE(fsr_easu(src, w, h, w, part, 2 * w, 2 * h, 2 * w));
+	CHECK(!memcmp(full, part, (size_t)w * h * 16));
+	free(src); free(full); free(part); free(skip); free(o1); free(o2);
+}
+
+// Runs of every length, from the row's edges too: a run's pixels are done four at a time and the rest one by
+// one, and each must be what the whole picture's EASU gives.
+TEST(fsr_easu_skip_runs_of_every_length)
+{
+	int w = 101, h = 48;   // (an odd width)
+	DWORD *src = malloc(w * h * 4), *full = malloc(w * h * 16), *part = malloc(w * h * 16);
+	BYTE *skip = malloc(w * h);
+	REQUIRE(src && full && part && skip);
+	for (int i = 0; i < w * h; i++) src[i] = t_rand() & 0xffffff;
+	for (int y = 0; y < h; y++)   // row y: runs of y + 1 kept pixels, y / 2 + 1 skipped ones between them
+		for (int x = 0; x < w; x++) skip[y * w + x] = x % (y + 1 + y / 2 + 1) > y;
+	memset(skip + (h - 2) * w, 0, w);   // nothing left out, and the whole row
+	memset(skip + (h - 1) * w, 1, w);
+	for (int i = 0; i < w * h * 4; i++) part[i] = 0xdeadbeef;
+	REQUIRE(fsr_easu(src, w, h, w, full, 2 * w, 2 * h, 2 * w));
+	REQUIRE(fsr_easu_skip(src, w, h, w, part, 2 * w, 2 * h, 2 * w, skip));
+	int bad = 0;
+	for (int y = 0; y < 2 * h; y++)
+		for (int x = 0; x < 2 * w; x++)
+			if (part[y * 2 * w + x] != (skip[(y / 2) * w + x / 2] ? 0xdeadbeef : full[y * 2 * w + x])) bad++;
+	CHECK_EQ(bad, 0);
+	free(src); free(full); free(part); free(skip);
+}
+
+TEST(battle_double_same_picture_with_skip)
+{
+	typeof(g_bt) keep = g_bt;
+	int keepW = g_frameW, keepOff = g_off;
+	int lw = 320, lh = 160, mapW = 256, bands = (lh + BT_BAND - 1) / BT_BAND;
+	g_frameW = 640; g_off = 0;
+	int pitch = 640, rows = lh + 24, n = g_frameW * rows;
+	BYTE *copy = malloc(pitch * rows), *s = malloc(n), *v = malloc(n), *skip = malloc(lw * lh);
+	DWORD *l = malloc((size_t)n * 16), *pic = malloc(lw * lh * 4), *a = malloc(lw * lh * 16), *b = malloc(lw * lh * 16);
+	REQUIRE(copy && s && v && skip && l && pic && a && b);
+	for (int i = 0; i < pitch * rows; i++) copy[i] = t_rand() & 255;
+	for (int i = 0; i < n; i++) {       // HD art on most pixels; on some it no longer matches the frame
+		v[i] = t_rand() % 8 != 0;
+		s[i] = t_rand() % 8 ? copy[i] : copy[i] ^ 1;
+	}
+	for (int i = 0; i < n * 4; i++) l[i] = t_rand() & 0xffffff;
+	for (int i = 0; i < lw * lh; i++) pic[i] = t_rand() & 0xffffff;
+	memset(&g_bt, 0, sizeof g_bt);
+	g_bt.pic = pic; g_bt.copy = copy; g_bt.pitch = pitch; g_bt.lw = lw; g_bt.lh = lh; g_bt.mapW = mapW;
+	g_bt.btL = l; g_bt.btS = s; g_bt.btV = v; g_bt.skip = skip; g_bt.big = g_bt.easu = TRUE;
+	for (int c = 0; c < 3; c++) {       // HD art on, with a drop-down open over it, and HD art off
+		g_bt.btOn = c != 2;
+		g_bt.mx0 = c == 1 ? 40 : 0; g_bt.mx1 = c == 1 ? 120 : 0; g_bt.my1 = c == 1 ? 100 : 0;
+		for (int i = 0; i < lw * lh * 4; i++) { a[i] = 0x111111; b[i] = 0xdeadbeef; }
+		g_bt.pic2 = a;
+		REQUIRE(fsr_easu(pic, lw, lh, lw, a, 2 * lw, 2 * lh, 2 * lw));
+		pool_run(bands, bt_double_job);
+		g_bt.pic2 = b;
+		pool_run(bands, bt_skip_job);
+		int left = 0;
+		for (int i = 0; i < lw * lh; i++) left += skip[i];
+		if (c == 2) CHECK_EQ(left, 0); else CHECK(left > lw * lh / 4);
+		REQUIRE(fsr_easu_skip(pic, lw, lh, lw, b, 2 * lw, 2 * lh, 2 * lw, skip));
+		pool_run(bands, bt_double_job);
+		CHECK(!memcmp(a, b, (size_t)lw * lh * 16));   // the same picture, pixel for pixel
+	}
+	g_bt = keep; g_frameW = keepW; g_off = keepOff;
+	free(copy); free(s); free(v); free(skip); free(l); free(pic); free(a); free(b);
+}
+
 TEST(colour_mixing)
 {
 	for (int i = 0; i < 1000; i++) {
@@ -736,6 +828,68 @@ TEST(town_center_ground_pieces)
 	CHECK(!tc_ground("villani1_winter", 0));   // the iron mine's animation
 	CHECK(!tc_ground("villtops_winter", 0));
 	CHECK(!tc_ground("iconvill_winter", 0));
+	CHECK(tc_ground("vill_winter_dark", 0));   // the darker look's
+	CHECK(tc_ground("villani2_spring_dark", 41));
+	CHECK(!tc_ground("villani2_spring_dark", 15));
 	CHECK(!tc_ground("misc_cty.pl8", 1));      // the idle serf
 	CHECK(!tc_ground("", 0));
+}
+
+/* Which file a Town Center set comes from: [Display] Seasons and DarkTownCenter (sprite_set_bind, seasons_rebind). Each
+ * file here is one frame of 1x1 whose HD pixels say which file it is. */
+static void t_town_file(const char *name, BYTE mark)
+{
+	struct { int n, off; WORD w, h; BYTE idx, pad[3]; DWORD px[4]; } s = { 1, 8, 1, 1, 1, { 0 }, { mark, mark, mark, mark } };
+	char rel[64];
+	snprintf(rel, sizeof rel, "lords2hd\\sprites\\%s.bin", name);
+	CHECK(t_write(rel, &s, sizeof s));
+}
+static int t_town_bound(const void *buf) // the mark of the set the buffer holds (0 = none)
+{
+	for (int i = 0; i < MAX_SPRITE_SETS; i++)
+		if (g_spriteSets[i].buf == buf && g_spriteSets[i].data) return *(BYTE *)(g_spriteSets[i].data + 16);
+	return 0;
+}
+static int t_town_bind(const char *name, const void *buf) { sprites_loaded(name, buf); return t_town_bound(buf); }
+TEST(town_center_darker_look_files)
+{
+	static BYTE a, b, c;                        // three of the game's buffers: the picture, misc_cty, another file
+	BOOL wasTiles = g_hdTiles, wasSeasons = g_seasons, wasDark = g_darkTown;
+	int wasSeason = *(int *)0x0057c934;
+	g_hdTiles = TRUE;
+	t_town_file("vill", 1); t_town_file("vill_winter", 2); t_town_file("vill_winter_dark", 3);
+	t_town_file("vill_summer", 4);              // (summer's darker version is missing)
+	t_town_file("misc_cty", 5); t_town_file("misc_cty_seasonal", 6); t_town_file("misc_cty_seasonal_dark", 7);
+	t_town_file("panels", 8); t_town_file("panels_dark", 9);   // (not seasonal: never used)
+
+	*(int *)0x0057c934 = 4; g_seasons = TRUE; g_darkTown = FALSE;
+	CHECK_EQ(t_town_bind("VILL.PL8", &a), 2);   // off: as the artists made it
+	CHECK_EQ(t_town_bind("misc_cty.pl8", &b), 6);
+	CHECK_EQ(t_town_bind("panels.pl8", &c), 8);
+	g_darkTown = TRUE;
+	CHECK_EQ(t_town_bind("VILL.PL8", &a), 3);   // on, at the Town Center's next visit (its files are read again)
+	CHECK_EQ(t_town_bind("panels.pl8", &c), 8);
+	CHECK_EQ(t_town_bound(&b), 6);              // misc_cty stays loaded: the switch swaps it at once
+	seasons_rebind();
+	CHECK_EQ(t_town_bound(&b), 7);
+	*(int *)0x0057c934 = 2;
+	CHECK_EQ(t_town_bind("VILL.PL8", &a), 4);   // a missing darker file: the season's own
+
+	g_seasons = FALSE; seasons_rebind();        // Seasons off: the original, darker look on or not
+	*(int *)0x0057c934 = 4;
+	CHECK_EQ(t_town_bind("VILL.PL8", &a), 1);
+	CHECK_EQ(t_town_bound(&b), 5);
+	g_darkTown = FALSE; seasons_rebind();
+	CHECK_EQ(t_town_bound(&b), 5);
+	g_seasons = TRUE; seasons_rebind();
+	CHECK_EQ(t_town_bound(&b), 6);              // and back
+	g_darkTown = TRUE; seasons_rebind();
+	CHECK_EQ(t_town_bound(&b), 7);
+	g_darkTown = FALSE; seasons_rebind();
+	CHECK_EQ(t_town_bound(&b), 6);
+	CHECK_EQ(t_town_bind("VILL.PL8", &a), 2);
+
+	for (int i = 0; i < MAX_SPRITE_SETS; i++) if (g_spriteSets[i].buf == &a || g_spriteSets[i].buf == &b || g_spriteSets[i].buf == &c || g_spriteSets[i].data) sprite_set_free(i);
+	*(int *)0x0057c934 = wasSeason;
+	g_hdTiles = wasTiles; g_seasons = wasSeasons; g_darkTown = wasDark;
 }

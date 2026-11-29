@@ -58,6 +58,8 @@ These stop units stepping back and forth and keep groups together; both sides fo
 | Rule | Setting | Whose | What it does |
 | --- | --- | --- | --- |
 | Wait for a friend | JitterFix | Both | A unit whose next cell holds a walking friend waits for it instead of turning back. |
+| Queue at a choke | JitterFix | Both | A unit held behind a friend stands still (no walking step each time it checks). It waits as long as the queue in front keeps moving; it gives up and looks for another way only when the friend ahead stands for 1 s or the queue hasn't moved for 2 s. |
+| No swap in a choke | JitterFix | Both | On a bridge, in a gap or within 3 cells of a gate, a unit doesn't swap places with a waiting friend (unless that friend waits for its cell); it waits too, and may swap after 2 s if nothing moved. |
 | No swapping back | JitterFix | Both | A unit may swap places once per 64 steps, and the same two units not again within 5 s. Within 3 cells of its place, behind a groupmate, it just stops. |
 | Stop beside a taken place | JitterFix | Both | A unit whose place is taken stops next to it instead of circling it. |
 | Fight the live enemy | JitterFix | Both | A unit next to a dying enemy fights the live one beside it instead of sidestepping. |
@@ -93,10 +95,13 @@ A charging unit picks the nearest enemy it can walk to and keeps chasing until t
 | --- | --- | --- |
 | Next target | A unit whose target falls goes after the nearest enemy instead of standing idle. | — |
 | Pick by walking | Nearest by walking distance; not one on a wall, across water or a level up. Archers still count at half distance, and each unit already on a target makes it count 2 cells further (both from the original). | Up to 4 walking searches per step; past that, the game's own pick by straight distance |
-| Give up | A target it can't reach, or a close one it isn't getting to, is dropped and avoided. | Close = a walk of 6 or less, no closer for 2 s (2 or less: 1 s); avoided for 4 s |
+| Give up | A target it can't reach, or a close one it isn't getting to, is dropped and avoided. It remembers the last 3 it gave up on; with only those left, it goes for one again at its next check instead of standing. | Close = a walk of 6 or less, no closer for 2 s (2 or less: 1 s); avoided for 4 s; check every 16 steps |
+| Closed-in enemies | An enemy with no way in is skipped: every cell round it, and round any of its own men it stands with, taken by the chaser's own side. The game's route to it fails. A chasing unit that isn't charging may still take one. | — |
+| Failed route | The game makes a unit whose route fails wait ~4.9 s. A charging unit waits ~0.2 s, then picks another target and leaves that one for 2 s. Boxed in by its own men, it tries the same target again. Every other unit waits as in the game. | ~16 steps instead of ~400 |
 | Far targets | Knights and macemen may go round for a target. Slower units drop a target that is too far round, checked while they chase, and take a closer one within their limit; with none, they keep the nearest (built 65761eb). | Knights and macemen: a walk up to 60. Others: up to twice the straight line plus 10 |
 | Back to chasing | An idle unit of a charging group starts chasing again. | Every 16 steps |
 | Your orders | A box selection keeps the charge; your move or attack order ends it, so the group obeys. | — |
+| Archers keep shooting (MopUpArchers, off by default) | Your Mop-Up leaves your archers and crossbowmen as they were instead of sending them into melee. A chasing one stops as soon as an enemy is in range and shoots; an idle one with no enemy in range walks up until one is. Units on a wall stay put. Your units only: the computer's charges are as before. Single player only. | Range: the game's own box (range cells across and down); checked every step while chasing, every 16 steps while idle |
 
 **Decided and built (65761eb):** in the river battle all 24 of the computer's melee units went for your archers and crossbowmen behind the water, on walks of 105 to 124 cells, past your peasants. Now only knights and macemen may go round like that (up to a 60-cell walk); peasants, archers, crossbowmen, swordsmen and pikemen take an enemy within twice the straight line plus 10. Both sides, your Mop-Up units too.
 

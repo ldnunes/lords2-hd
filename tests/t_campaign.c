@@ -173,3 +173,69 @@ TEST(siege_reinforcements_turned_away)
 	h_castle_enter(9, 4);
 	CHECK_EQ(t_calls, 4);
 }
+
+/* ================================ the county minimap: a custom map under a stock map's file name */
+
+#define T_MINI_PIC ((BYTE *)0x00569590)
+static void __cdecl t_game_mini_load(unsigned which) { (void)which; }          // (the test puts the picture there itself)
+static void __cdecl t_game_mini_paint(unsigned player, int x, int y, int mode) { (void)player; (void)x; (void)y; (void)mode; }
+
+// lords2hd\sprites\map01.bin with 2 frames: frame 1, England's minimap, made from the 1x picture pic
+static void t_mini_file(const BYTE *pic)
+{
+	enum { HEAD = 4 + 2 * 4, SIZE = HEAD + 4 + 128 * 128 + 256 * 256 * 4 };
+	BYTE *b = calloc(1, SIZE);
+	((int *)b)[0] = 2; ((int *)b)[2] = HEAD;
+	((WORD *)(b + HEAD))[0] = 128; ((WORD *)(b + HEAD))[1] = 128;
+	memcpy(b + HEAD + 4, pic, 128 * 128);
+	memset(b + HEAD + 4 + 128 * 128, 0x5a, 256 * 256 * 4);
+	t_write("lords2hd\\sprites\\map01.bin", b, SIZE);
+	free(b);
+	strcpy((char *)0x004d6af8, "map01.pl8");
+}
+
+TEST(county_minimap_hd_only_for_its_own_picture)
+{
+	static BYTE pic[128 * 128];
+	for (int i = 0; i < 128 * 128; i++) pic[i] = (BYTE)(i % 5 ? 11 + i % 3 : 0);
+	t_mini_file(pic);
+	o_mini_load = t_game_mini_load;
+	memcpy(T_MINI_PIC, pic, sizeof pic);
+	h_mini_load(0);                             // the stock map: in HD
+	REQUIRE(g_miniHD != NULL);
+	CHECK_EQ(g_miniHD[0], 0x5a5a5a5a);
+	CHECK_EQ(g_miniHD[256 * 256 - 1], 0x5a5a5a5a);   // read from the right place, to the end
+	T_MINI_PIC[128 * 128 - 1] ^= 1;             // another map under its name: the stock picture is not used
+	h_mini_load(0);
+	CHECK(g_miniHD == NULL);
+	T_MINI_PIC[128 * 128 - 1] ^= 1;             // and back
+	h_mini_load(0);
+	CHECK(g_miniHD != NULL);
+	free(g_miniHD); g_miniHD = NULL;
+}
+
+TEST(county_minimap_without_hd_drops_the_last_maps)
+{
+	t_minimap_setup();
+	DWORD *layer = g_layer, one = 0;
+	if (!g_layer) g_layer = &one;               // (only checked: the map's art is there)
+	o_mini_paint = t_game_mini_paint;
+	free(g_miniHD); g_miniHD = NULL;
+	T_MINI_PIC[0] = 12;                         // a county's shade: whatever colour it was drawn in
+	T_MINI_PIC[1] = 0x11;                       // drawn as it is in the picture
+	T_MINI_PIC[2] = 0x22;                       // something else is drawn there (the frame holds 0x11)
+	int at = 30 * MAX_W + 20 + t_mmBack.org;
+	for (int i = -1; i <= 2; i++) g_sprValid[at + i] = 1;
+	g_sprDirty[30] = 0;
+	LONG gen = g_layerGen;
+	h_mini_paint(1, 20, 30, 0);
+	CHECK_EQ(g_sprValid[at], 0);
+	CHECK_EQ(g_sprValid[at + 1], 0);
+	CHECK_EQ(g_sprValid[at + 2], 1);            // not the minimap's
+	CHECK_EQ(g_sprValid[at - 1], 1);            // nor beside it
+	CHECK_EQ(g_sprDirty[30], 1);
+	CHECK(g_layerGen != gen);
+	h_mini_paint(1, -60, GAME_H - 40, 0);       // partly off the frame: nothing written outside it
+	for (int i = -1; i <= 2; i++) g_sprValid[at + i] = 0;
+	g_layer = layer;
+}

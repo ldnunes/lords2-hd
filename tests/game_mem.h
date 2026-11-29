@@ -72,6 +72,8 @@ static void t_battle_reset(void)
 {
 	for (int f = 0; f < BF_COUNT; f++) g_bfSet[f] = g_bfOk[f] = TRUE;
 	g_aiOk = FALSE; g_aiLevelSet = 0; g_aiParts = AI_ALL;     // enemy tactics: Normal
+	g_fixGroupSpeed = g_fixChokeWait = FALSE;                 // (off as shipped: t_groupspeed.c turns them on)
+	g_fixMopUpArchers = FALSE; g_muaEarly = FALSE;            // (off as shipped: t_mopuparchers.c turns it on)
 	battle_reset();
 	g_rulesGet = NULL;   // (multiplayer rules: no dplayx of ours)
 	g_dmMaxDepth = 0x7fff; g_dmFullThisStep = 0;
@@ -79,7 +81,9 @@ static void t_battle_reset(void)
 	memset(g_grCong, 0, sizeof g_grCong); memset(g_grCorr, 0, sizeof g_grCorr);
 	g_fixWheat = g_fixCastleCap = g_fixSiegeGarrison = g_fixRation = TRUE;
 	g_aiBuilding = 0; g_inUpgrade = 0;
+	g_bcSet = g_bcOk = g_bcModern = g_bcInBattle = FALSE;   // battle controls: Classic
+	g_bcClickT = 0; g_bcViewW = g_bcViewH = 0; g_bcFigN = g_bcOrdN = g_bcMkN = 0;
 	t_calls = 0; t_stub_ret = 0;
 	o_chase = t_stub_void; o_idle = t_stub_void; o_melee = t_stub_void; o_target = t_stub_int;
-	o_swapq = t_stub_int; o_mover = t_stub_int1;
+	o_swapq = t_stub_int; o_mover = t_stub_int1; o_wait = t_stub_void;
 }
